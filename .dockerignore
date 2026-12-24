@@ -1,0 +1,7 @@
+# Only what the app needs goes into the image. Your data never does.
+*
+!package.json
+!package-lock.json
+!.npmrc
+!src
+!public

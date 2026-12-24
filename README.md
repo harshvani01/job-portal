@@ -19,6 +19,18 @@ Your browser opens at http://localhost:4321.
 
 After that, open it once a day. It checks by itself if the last check was more than 12 hours ago. `npm run check` does the same from a terminal, so you can also run it from Windows Task Scheduler.
 
+## Run it in a container
+
+Every change to `main` is tested and published as a container image for Intel and ARM computers.
+
+```
+docker run -d --name job-fetcher -p 127.0.0.1:4321:4321 -v job-fetcher:/data ghcr.io/harshvani01/job-portal:latest
+```
+
+Then open http://localhost:4321. Your data is kept in the `job-fetcher` volume, so it survives updates. It starts empty, separate from the `data` folder that `npm start` uses.
+
+Keep the `127.0.0.1` part. The app has no login, so without it anyone on your network could open it.
+
 ## What the pages do
 
 - **Jobs:** every job found, with its link and job ID, on the left. The one you pick is on the right, with the skills you have, the ones you're missing, and the full description. 65 or more out of 100 counts as a good match. Filter by date, place, company or years asked for, and hide companies you don't want. Jobs you open are marked. Keys: J and K move, O opens, S saves, A marks as applied, H hides, / searches. Some companies' own links are dead, so many jobs also have a backup link.

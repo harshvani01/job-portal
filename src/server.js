@@ -18,6 +18,8 @@ import { backupLink, careersUrl } from './sources/index.js';
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const FILES = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'], '/icon.svg': ['icon.svg', 'image/svg+xml'] };
 const HALF_DAY = 12 * 3_600_000;
+// A container has no browser to open links in.
+const HAS_BROWSER = !process.env.NO_BROWSER;
 
 class Refused extends Error {}
 const need = (ok, message) => { if (!ok) throw new Refused(message); };
@@ -49,7 +51,7 @@ function state() {
   const jobs = rankedJobs(profile).filter((j) => j.state !== 'hidden');
   for (const j of jobs) matches[j.company_id] = (matches[j.company_id] ?? 0) + 1;
   return {
-    ready: !!getSetting('profile'), profile, areas: DOMAINS, good: GOOD, jobCount: jobs.length,
+    ready: !!getSetting('profile'), profile, areas: DOMAINS, good: GOOD, opensLinks: HAS_BROWSER, jobCount: jobs.length,
     companies: all('SELECT * FROM companies ORDER BY name').map((c) => ({ ...c, url: careersUrl(c), matches: matches[c.id] ?? 0 })),
     suggestions: suggestCompanies(profile), titleIdeas: suggestTitles(profile.skills).filter((t) => !profile.titles.includes(t)),
     boards: BOARDS.map((b) => ({ ...b, on: getSetting('boards', { himalayas: true, adzuna: false })[b.id] === true })), adzunaReady: !!(keys.adzunaId && keys.adzunaKey),
@@ -161,10 +163,10 @@ export function createServer() {
     const send = (code, data, type = 'application/json') => { res.writeHead(code, { ...HEADERS, 'content-type': `${type}; charset=utf-8` }); res.end(type === 'application/json' ? JSON.stringify(data) : data); };
     try {
       // Only this computer's own page may talk to the server, so other websites can't read or change anything.
-      const own = [`localhost:${server.address().port}`, `127.0.0.1:${server.address().port}`];
-      const from = req.headers.origin;
-      const foreign = (from && !own.some((o) => from === `http://${o}`)) || req.headers['sec-fetch-site'] === 'cross-site';
-      if (!own.includes(req.headers.host) || (foreign && req.url.startsWith('/api/'))) return send(403, { error: 'Not allowed' });
+      // The port isn't checked, because a container can be published on a different one.
+      const { host = '', origin } = req.headers;
+      const foreign = (origin && origin !== `http://${host}`) || req.headers['sec-fetch-site'] === 'cross-site';
+      if (!/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host) || (foreign && req.url.startsWith('/api/'))) return send(403, { error: 'Not allowed' });
       const url = new URL(req.url, `http://${req.headers.host}`);
       const file = req.method === 'GET' && FILES[url.pathname];
       if (file) return send(200, await readFile(path.join(PUBLIC, file[0])), file[1]);
@@ -178,7 +180,7 @@ export function createServer() {
   return server;
 }
 
-const openPage = (address) => { if (!process.argv.includes('--no-open')) openInBrowser(address); };
+const openPage = (address) => { if (HAS_BROWSER && !process.argv.includes('--no-open')) openInBrowser(address); };
 
 const isJobFetcher = async (address) => { try { return !!(await (await fetch(`${address}/api/state`, { signal: AbortSignal.timeout(3000) })).json()).areas; } catch { return false; } };
 
@@ -190,10 +192,11 @@ function listen(server, port, tries = 10) {
     if (!tries) { console.error('No free port was found. Set PORT to a free one and try again.'); process.exit(1); }
     listen(server, port + 1, tries - 1);
   });
-  server.listen(port, '127.0.0.1');
+  server.listen(port, process.env.HOST || '127.0.0.1');
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => process.exit(0));
   rereadPostings();
   const server = createServer();
   server.on('listening', () => {

@@ -197,7 +197,7 @@ function markOpened(j) {
 }
 const jobLink = (j, label, props = {}) => h('a', { href: j.url, target: '_blank', rel: 'noopener noreferrer', onclick: () => setTimeout(() => markOpened(j)), onauxclick: (e) => { if (e.button === 1) setTimeout(() => markOpened(j)); }, ...props }, label);
 function openJob(j) {
-  if (EMBEDDED) api('POST', 'open', { url: j.url }).catch((e) => toast(e.message));
+  if (EMBEDDED && S.opensLinks) api('POST', 'open', { url: j.url }).catch((e) => toast(e.message));
   else window.open(j.url, '_blank', 'noopener');
   markOpened(j);
 }
@@ -546,7 +546,7 @@ function render() {
 
 if (EMBEDDED) document.addEventListener('click', (e) => {
   const a = e.target.closest?.('a[target="_blank"]');
-  if (!a || e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+  if (!a || !S?.opensLinks || e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
   e.preventDefault();
   api('POST', 'open', { url: a.href }).catch((x) => toast(x.message));
 });
