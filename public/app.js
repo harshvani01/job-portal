@@ -225,6 +225,12 @@ async function hideCompany(company) {
   toast(`${company} is hidden. You can bring it back under Profile.`, ['Undo', async () => { S = await api('PUT', 'profile', { ...S.profile, blocked }); await loadJobs(); }]);
 }
 
+/** Copies the link of every job in the list, one per line. */
+async function copyLinks(list) {
+  await navigator.clipboard.writeText(list.map((j) => j.url).join('\n'));
+  toast(`Copied ${plural(list.length, 'link')}.`);
+}
+
 const rowOf = (id) => $('list')?.querySelector(`[data-id="${CSS.escape(id)}"]`);
 const facts = (j) => [j.posted ? `posted ${ago(j.posted)}` : null, j.years !== null && `asks for ${j.years}+ years`, j.via === 'linkedin' ? 'from a LinkedIn alert' : j.via === 'board' ? `from ${j.id.startsWith('adzuna') ? 'Adzuna' : 'Himalayas'}` : null, j.ref && `ID ${j.ref}`].filter(Boolean);
 
@@ -246,7 +252,9 @@ async function drawList() {
   const box = $('list');
   const total = jobs.filter(TABS[tab][1]).length;
   fill($('count'), h('span', {}, list.length === total ? plural(total, 'job') : `${list.length.toLocaleString()} of ${plural(total, 'job')}`),
-    active() && h('button', { class: 'quiet', onclick: () => { filters = { ...NO_FILTERS }; drawTools(true); drawList(); } }, 'Clear filters'));
+    h('div', { class: 'row' },
+      active() && h('button', { class: 'quiet', onclick: () => { filters = { ...NO_FILTERS }; drawTools(true); drawList(); } }, 'Clear filters'),
+      list.length > 0 && h('button', { onclick: act(() => copyLinks(list)) }, 'Copy all links')));
   if (!list.length) { box.replaceChildren(h('li', { class: 'empty' }, ...nothing())); picked = null; drawDetail(); return; }
   if (!list.some((j) => j.id === picked)) picked = list[0].id;
   // Keep the row someone is looking at in the same place when the list changes around it.

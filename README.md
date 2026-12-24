@@ -33,7 +33,7 @@ Keep the `127.0.0.1` part. The app has no login, so without it anyone on your ne
 
 ## What the pages do
 
-- **Jobs:** every job found, with its link and job ID, on the left. The one you pick is on the right, with the skills you have, the ones you're missing, and the full description. 65 or more out of 100 counts as a good match. Filter by date, place, company or years asked for, and hide companies you don't want. Jobs you open are marked. Keys: J and K move, O opens, S saves, A marks as applied, H hides, / searches. Some companies' own links are dead, so many jobs also have a backup link.
+- **Jobs:** every job found, with its link and job ID, on the left. The one you pick is on the right, with the skills you have, the ones you're missing, and the full description. 65 or more out of 100 counts as a good match. Filter by date, place, company or years asked for, and hide companies you don't want. **Copy all links** copies the links of the jobs in the list, one per line, so filters apply. Jobs you open are marked. Keys: J and K move, O opens, S saves, A marks as applied, H hides, / searches. Some companies' own links are dead, so many jobs also have a backup link.
 - **Companies:** watch companies, or run a wide search across about 13,000 more. The wide search takes around 30 minutes and can be stopped and continued.
 - **Skills to learn:** how many more good matches each missing skill would give you.
 - **LinkedIn:** the app doesn't read LinkedIn itself. Turn on LinkedIn's daily job alerts, then paste the alert email here.

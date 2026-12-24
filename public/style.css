@@ -69,7 +69,8 @@ select.on { border-color: var(--accent); background: var(--accent-soft); }
 
 .split { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(310px, 5fr) minmax(0, 7fr); gap: 14px; }
 .pane { min-height: 0; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); display: flex; flex-direction: column; }
-.count { display: flex; justify-content: space-between; align-items: center; min-height: 44px; padding: 4px 14px; border-bottom: 1px solid var(--line); color: var(--soft); }
+.count { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0 8px; min-height: 44px; padding: 4px 14px; border-bottom: 1px solid var(--line); color: var(--soft); }
+.count .row { flex-wrap: nowrap; margin-left: auto; }
 .foot { border-top: 1px solid var(--line); padding: 8px 14px; font-size: .88rem; color: var(--soft); display: grid; gap: 4px; }
 .rows { list-style: none; margin: 0; padding: 0; flex: 1; overflow: auto; position: relative; }
 .job { display: grid; grid-template-columns: 40px minmax(0, 1fr) 34px; gap: 0 12px; padding: 10px 8px 10px 11px; border-bottom: 1px solid var(--line); border-left: 3px solid transparent; cursor: pointer; overflow-wrap: anywhere; }
