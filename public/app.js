@@ -1,0 +1,559 @@
+const $ = (id) => document.getElementById(id);
+const VIEWS = { jobs: 'Jobs', companies: 'Companies', skills: 'Skills to learn', linkedin: 'LinkedIn', profile: 'Profile' };
+// Embedded panels, such as the one in the Copilot app, may ignore "open in a new tab" on a plain click.
+// There the local server opens links in the normal browser instead.
+const EMBEDDED = !!window.chrome?.webview;
+
+let S = null;
+let view = 'jobs';
+let polling = null;
+
+const real = (kids) => kids.flat(3).filter((c) => c !== null && c !== undefined && c !== false);
+/** Replaces what is inside an element, skipping empty values. */
+const fill = (el, ...kids) => el.replaceChildren(...real(kids));
+function h(tag, props = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props ?? {})) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'class') el.className = v;
+    else if (k in el && typeof v !== 'string') el[k] = v;
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  el.append(...real(kids));
+  return el;
+}
+const link = (href, text) => h('a', { href, target: '_blank', rel: 'noopener noreferrer' }, text);
+const plural = (n, one, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
+
+function ago(ms) {
+  const min = Math.round((Date.now() - ms) / 60_000);
+  if (min < 2) return 'just now';
+  if (min < 60) return `${min} minutes ago`;
+  if (min < 1440) return `${plural(Math.round(min / 60), 'hour')} ago`;
+  const days = Math.round(min / 1440);
+  return days === 1 ? 'yesterday' : days < 60 ? `${days} days ago` : `${Math.round(days / 30)} months ago`;
+}
+
+let toastTimer;
+function toast(text, action) {
+  $('toast').replaceChildren(h('div', {}, text, action && h('button', { onclick: act(async () => { $('toast').replaceChildren(); await action[1](); }) }, action[0])));
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => $('toast').replaceChildren(), 6000);
+}
+
+async function api(method, path, body, headers = {}) {
+  const raw = body instanceof Blob || typeof body === 'string';
+  let res;
+  try {
+    res = await fetch(`/api/${path}`, { method, headers: { ...(raw ? {} : { 'content-type': 'application/json' }), ...headers }, body: body === undefined ? undefined : raw ? body : JSON.stringify(body) });
+  } catch { throw new Error('Job fetcher has stopped. Start it again with "npm start", then reload this page.'); }
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error);
+  return data;
+}
+/** Runs an action, disabling its button and showing any error. */
+const act = (work) => async (e) => {
+  const b = e?.currentTarget instanceof HTMLButtonElement ? e.currentTarget : null;
+  if (b) b.disabled = true;
+  try { await work(e); } catch (err) { toast(err.message); } finally { if (b) b.disabled = false; }
+};
+
+function go(to) { if (location.hash === `#${to}`) render(); else location.hash = to; }
+
+function drawTop() {
+  $('nav').replaceChildren(...(S.ready ? Object.entries(VIEWS).map(([k, label]) => h('a', { href: `#${k}`, 'aria-current': k === view ? 'page' : null }, k === 'jobs' && S.jobCount ? `Jobs (${S.jobCount.toLocaleString()})` : label)) : []));
+  const busy = S.task.running;
+  const canCheck = S.ready && (S.companies.length || S.lastCheck);
+  $('check').replaceChildren(...(canCheck ? [
+    h('span', { class: 'soft' }, S.lastCheck ? `Last checked ${ago(S.lastCheck.at)}` : 'Not checked yet'),
+    h('button', { class: 'primary', disabled: busy, onclick: act(async () => { await start('check'); }) }, busy ? 'Checking...' : 'Check for new jobs'),
+  ] : []));
+  drawProgress();
+}
+
+function drawProgress() {
+  const t = S.task;
+  if (!t.running) return $('progress').replaceChildren();
+  $('progress').replaceChildren(h('div', {},
+    h('progress', { max: String(t.total), value: String(t.done), 'aria-label': 'Progress' }),
+    h('span', {}, `${t.done.toLocaleString()} of ${t.total.toLocaleString()} ${t.kind === 'wide' ? 'companies' : 'sites'}, ${plural(t.fresh, 'new job')}`),
+    h('span', { class: 'names soft' }, t.now.slice(0, 5).join(', ')),
+    h('button', { class: 'quiet', onclick: act(async () => { await api('POST', 'stop'); }) }, 'Stop')));
+}
+
+async function start(kind) {
+  S.task = await api('POST', kind);
+  showEverything();
+  poll();
+}
+function poll() {
+  clearTimeout(polling);
+  if (!S.task.running) return;
+  polling = setTimeout(async () => {
+    try { S.task = await api('GET', 'task'); } catch (e) { toast(e.message); return; }
+    if (S.task.running) { drawProgress(); showArrivals(); poll(); return; }
+    const { error, fresh, stopped } = S.task;
+    S = await api('GET', 'state');
+    if (error) toast(error);
+    else if (stopped) toast(fresh ? `Stopped. ${plural(fresh, 'new job')} found so far.` : 'Stopped.');
+    else if (!fresh) toast('No new jobs this time.');
+    else toast(`Found ${plural(fresh, 'new job')}. They are all under Jobs.`);
+    if (view === 'jobs') { drawTop(); await showArrivals(true); } else if (view === 'companies') render(); else drawTop();
+  }, 1500);
+}
+
+// ---------- Jobs ----------
+const DAY = 86_400_000;
+const TABS = {
+  all: ['All jobs', (j) => j.state !== 'hidden'],
+  good: ['Good matches', (j) => ['', 'saved'].includes(j.state) && j.score >= S.good],
+  new: ['New', (j) => j.isNew && j.state === ''],
+  saved: ['Saved', (j) => j.state === 'saved'],
+  applied: ['Applied', (j) => j.state === 'applied'],
+  hidden: ['Hidden', (j) => j.state === 'hidden'],
+};
+const POSTED = [['', 'Any time'], ['1', 'Past 24 hours'], ['3', 'Past 3 days'], ['7', 'Past week'], ['30', 'Past month']];
+const newer = (a, b) => (b.posted ?? 0) - (a.posted ?? 0);
+const SORTS = {
+  best: ['Best match', (a, b) => b.score - a.score || newer(a, b)],
+  newest: ['Newest first', newer],
+  company: ['Company', (a, b) => a.company.localeCompare(b.company) || b.score - a.score],
+};
+const NO_FILTERS = { q: '', posted: '', place: '', company: '', mine: false, unopened: false };
+
+let jobs = [];
+let tab = 'all';
+let sort = 'best';
+let filters = { ...NO_FILTERS };
+let picked = null;
+let loaded = { found: 0, at: 0 };
+const descriptions = new Map();
+
+const ICONS = {
+  save: 'M12 20s-7-4.4-7-9.6A4 4 0 0 1 12 7.8a4 4 0 0 1 7 2.6C19 15.6 12 20 12 20z',
+  hide: 'M6.5 6.5l11 11m0-11l-11 11',
+};
+function icon(name, filled) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  if (filled) svg.setAttribute('class', 'filled');
+  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  path.setAttribute('d', ICONS[name]);
+  svg.append(path);
+  return svg;
+}
+
+const active = () => Object.entries(filters).some(([k, v]) => v !== NO_FILTERS[k]);
+function shown() {
+  const words = filters.q.toLowerCase().split(/\s+/).filter(Boolean);
+  const since = filters.posted ? Date.now() - Number(filters.posted) * DAY : 0;
+  const mine = filters.mine ? S.profile.years : null;
+  return jobs.filter((j) => TABS[tab][1](j)
+    && words.every((w) => j.text.includes(w))
+    && (!since || (j.posted ?? j.first_seen) >= since)
+    && (!filters.place || j.places.includes(filters.place))
+    && (!filters.company || j.company === filters.company)
+    && (mine === null || j.years === null || j.years <= mine)
+    && (!filters.unopened || !j.opened_at)).sort(SORTS[sort][1]);
+}
+
+/** Shows only the jobs from one company, from anywhere in the app. */
+function showCompany(name) {
+  tab = 'all';
+  filters = { ...NO_FILTERS, company: name };
+  go('jobs');
+}
+function showEverything() {
+  tab = 'all';
+  filters = { ...NO_FILTERS };
+  go('jobs');
+}
+
+async function loadJobs() {
+  const found = S.task.found;
+  const r = await api('GET', 'jobs');
+  jobs = r.jobs.map((j) => ({ ...j, text: `${j.title} ${j.company} ${j.location} ${j.ref ?? ''} ${j.matched.join(' ')} ${j.missing.map((m) => m.name).join(' ')}`.toLowerCase() }));
+  loaded = { found, at: Date.now() };
+  S.jobCount = jobs.filter(TABS.all[1]).length;
+  drawTop();
+  if (view !== 'jobs' || !$('list')) return;
+  drawTools();
+  drawList();
+}
+/** Adds jobs found by a running check as they come in. */
+async function showArrivals(finished = false) {
+  if (view !== 'jobs') return;
+  if (finished || (S.task.found > loaded.found && Date.now() - loaded.at > 4000)) await loadJobs().catch((e) => toast(e.message));
+}
+
+/** Opening a posting marks it, so it is easy to see what has been looked at. */
+function markOpened(j) {
+  if (!j.opened_at) api('POST', 'opened', { id: j.id }).catch(() => {});
+  j.opened_at = Date.now();
+  rowOf(j.id)?.classList.add('opened');
+  if (picked !== j.id) pick(j.id); else drawDetail();
+}
+const jobLink = (j, label, props = {}) => h('a', { href: j.url, target: '_blank', rel: 'noopener noreferrer', onclick: () => setTimeout(() => markOpened(j)), onauxclick: (e) => { if (e.button === 1) setTimeout(() => markOpened(j)); }, ...props }, label);
+function openJob(j) {
+  if (EMBEDDED) api('POST', 'open', { url: j.url }).catch((e) => toast(e.message));
+  else window.open(j.url, '_blank', 'noopener');
+  markOpened(j);
+}
+
+async function setState(job, state, done, undo = true) {
+  const j = jobs.find((x) => x.id === job.id) ?? job;
+  const before = j.state;
+  const list = shown();
+  const at = list.findIndex((x) => x.id === j.id);
+  await api('PUT', 'jobs/state', { ids: [j.id], state });
+  Object.assign(j, { state, state_at: Date.now() });
+  if (picked === j.id && !TABS[tab][1](j)) picked = (list[at + 1] ?? list[at - 1])?.id ?? null;
+  drawTools();
+  drawList();
+  toast(done, undo ? ['Undo', () => setState(j, before, 'Undone.', false)] : null);
+}
+const save = (j) => setState(j, j.state === 'saved' ? '' : 'saved', j.state === 'saved' ? 'No longer saved.' : 'Saved.');
+const applied = (j) => setState(j, j.state === 'applied' ? '' : 'applied', j.state === 'applied' ? 'No longer marked as applied.' : 'Marked as applied.');
+const hide = (j) => setState(j, j.state === 'hidden' ? '' : 'hidden', j.state === 'hidden' ? 'Back in your list.' : 'Hidden.');
+async function hideCompany(company) {
+  const { blocked } = S.profile;
+  S = await api('PUT', 'profile', { ...S.profile, blocked: [...blocked, company] });
+  if (filters.company === company) filters.company = '';
+  await loadJobs();
+  toast(`${company} is hidden. You can bring it back under Profile.`, ['Undo', async () => { S = await api('PUT', 'profile', { ...S.profile, blocked }); await loadJobs(); }]);
+}
+
+const rowOf = (id) => $('list')?.querySelector(`[data-id="${CSS.escape(id)}"]`);
+const facts = (j) => [j.posted ? `posted ${ago(j.posted)}` : null, j.years !== null && `asks for ${j.years}+ years`, j.via === 'linkedin' ? 'from a LinkedIn alert' : j.via === 'board' ? `from ${j.id.startsWith('adzuna') ? 'Adzuna' : 'Himalayas'}` : null, j.ref && `ID ${j.ref}`].filter(Boolean);
+
+function row(j) {
+  const quick = (name, label, on, run) => h('button', { class: 'icon', 'aria-label': `${label}: ${j.title}`, title: label, 'aria-pressed': on === null ? null : String(on), onclick: act(() => run(j)) }, icon(name, on));
+  return h('li', { class: `job${j.id === picked ? ' picked' : ''}${j.opened_at ? ' opened' : ''}`, 'data-id': j.id, onclick: (e) => { if (!e.target.closest('button, a')) pick(j.id, true); } },
+    h('span', { class: `score${j.score >= S.good ? ' good' : ''}`, title: 'Match score out of 100' }, String(j.score)),
+    h('div', {},
+      h('h3', {}, jobLink(j, j.title), j.isNew && h('span', { class: 'badge' }, 'New')),
+      h('p', {}, h('strong', {}, j.company), ` · ${j.location || 'Location not given'}`),
+      h('p', { class: 'soft' }, facts(j).join(' · '), h('span', { class: 'mark' }, ' · opened'), ['saved', 'applied'].includes(j.state) && ` · ${j.state}`, !j.open && ' · closed')),
+    h('div', { class: 'quick' }, quick('save', j.state === 'saved' ? 'Remove from saved' : 'Save', j.state === 'saved', save), quick('hide', j.state === 'hidden' ? 'Bring back' : 'Hide', null, hide)));
+}
+
+let turn = 0;
+async function drawList() {
+  const mine = ++turn;
+  const list = shown();
+  const box = $('list');
+  const total = jobs.filter(TABS[tab][1]).length;
+  fill($('count'), h('span', {}, list.length === total ? plural(total, 'job') : `${list.length.toLocaleString()} of ${plural(total, 'job')}`),
+    active() && h('button', { class: 'quiet', onclick: () => { filters = { ...NO_FILTERS }; drawTools(true); drawList(); } }, 'Clear filters'));
+  if (!list.length) { box.replaceChildren(h('li', { class: 'empty' }, ...nothing())); picked = null; drawDetail(); return; }
+  if (!list.some((j) => j.id === picked)) picked = list[0].id;
+  // Keep the row someone is looking at in the same place when the list changes around it.
+  const top = box.scrollTop;
+  const anchor = top > 0 ? [...box.children].find((el) => el.offsetTop + el.offsetHeight > top) : null;
+  const [anchorId, offset] = anchor ? [anchor.dataset.id, anchor.offsetTop - top] : [];
+  const rows = list.map(row);
+  box.replaceChildren(...rows.slice(0, 150));
+  drawDetail();
+  for (let i = 150; i < rows.length; i += 150) {
+    await new Promise((next) => setTimeout(next));
+    if (mine !== turn) return;
+    box.append(...rows.slice(i, i + 150));
+  }
+  if (anchorId) { const same = rowOf(anchorId); if (same) box.scrollTop = same.offsetTop - offset; }
+}
+
+function pick(id, open = false) {
+  if (picked !== id) {
+    rowOf(picked)?.classList.remove('picked');
+    picked = id;
+    rowOf(id)?.classList.add('picked');
+    drawDetail();
+  }
+  if (open) $('detail').classList.add('open');
+}
+
+let detailOf = null;
+async function drawDetail() {
+  const box = $('detail');
+  const j = jobs.find((x) => x.id === picked);
+  if (!j) { detailOf = null; box.replaceChildren(h('p', { class: 'soft' }, 'Pick a job on the left to read about it here.')); return; }
+  const chips = (items) => h('div', { class: 'chips' }, items);
+  const before = jobs.find((x) => x.id !== j.id && x.state === 'applied' && x.company === j.company && x.title.toLowerCase() === j.title.toLowerCase());
+  const { years } = S.profile;
+  const text = h('div', { class: 'text' }, descriptions.get(j.id) ?? 'Loading...');
+  const keep = detailOf === j.id ? box.scrollTop : 0;
+  fill(box,
+    h('button', { class: 'quiet back', onclick: () => box.classList.remove('open') }, 'Back to the list'),
+    h('header', {}, h('h2', {}, j.title), h('p', {}, h('strong', {}, j.company), ` · ${j.location || 'Location not given'}`), h('p', { class: 'soft' }, facts(j).join(' · '))),
+    h('div', { class: 'row' }, jobLink(j, 'Open job post', { class: 'primary' }),
+      h('button', { 'aria-pressed': String(j.state === 'saved'), onclick: act(() => save(j)) }, j.state === 'saved' ? 'Saved' : 'Save'),
+      h('button', { 'aria-pressed': String(j.state === 'applied'), onclick: act(() => applied(j)) }, 'Applied'),
+      h('button', { onclick: act(() => hide(j)) }, j.state === 'hidden' ? 'Bring back' : 'Hide'),
+      h('button', { class: 'quiet', onclick: act(() => hideCompany(j.company)) }, `Hide ${j.company}`)),
+    before && h('p', { class: 'warn' }, `You already applied for this title at ${j.company}${before.state_at ? `, ${ago(before.state_at)}` : ''}.`),
+    j.state === 'applied' && j.state_at && h('p', { class: 'soft' }, `You applied ${ago(j.state_at)}.`),
+    !j.open && h('p', { class: 'warn' }, 'This posting has closed.'),
+    h('section', { class: 'why' },
+      h('h3', {}, h('span', { class: `score${j.score >= S.good ? ' good' : ''}` }, String(j.score)), j.partial ? ' Rough score, from the title only' : j.score >= S.good ? ' Good match' : ' Match score'),
+      j.years !== null && years !== null && h('p', { class: j.years > years ? 'warn' : null }, `Asks for ${j.years}+ years. You have ${years}.`),
+      j.matched.length > 0 && h('div', {}, h('p', { class: 'soft' }, `You have (${j.matched.length})`), chips(j.matched.map((m) => h('span', { class: 'chip have' }, m)))),
+      j.missing.length > 0 && h('div', {}, h('p', { class: 'soft' }, `Missing (${j.missing.length})`), chips(j.missing.map((m) => h('span', { class: 'chip lack' }, m.learning ? `${m.name} (learning)` : m.name))))),
+    (j.backup || (j.linkedin && j.via !== 'linkedin')) && h('p', { class: 'links soft' }, j.backup && link(j.backup, 'Backup link, if the post does not open'), j.linkedin && j.via !== 'linkedin' && link(j.linkedin, 'Also on LinkedIn')),
+    h('section', {}, h('h3', {}, 'About the job'), text));
+  box.scrollTop = keep;
+  detailOf = j.id;
+  if (!descriptions.has(j.id)) {
+    try {
+      const { description } = await api('GET', `jobs/${encodeURIComponent(j.id)}`);
+      if (description) descriptions.set(j.id, description);
+      text.textContent = description || (j.via === 'linkedin' ? 'LinkedIn alerts give only the title. Open the post to read the rest.' : 'The description will be read at the next check. Open the post to read it now.');
+    } catch (e) { text.textContent = e.message; }
+  }
+}
+
+function nothing() {
+  if (active()) return [h('p', {}, 'No jobs fit these filters.')];
+  if (S.task.running && !jobs.length) return [h('p', {}, 'Looking for jobs. They appear here as each site answers.')];
+  if (!jobs.length && !S.lastCheck) return [h('p', {}, 'No jobs yet. Choose some companies, then check for new jobs.'), h('button', { class: 'primary', onclick: () => go('companies') }, 'Choose companies')];
+  return [h('p', {}, tab === 'all' ? 'No jobs match your titles and locations. Try adding titles or companies.' : 'Nothing here yet.')];
+}
+
+/** Draws the tabs and filters. The search box is left alone while someone is typing in it. */
+function drawTools(resetSearch = false) {
+  const inTab = jobs.filter(TABS[tab][1]);
+  const count = (get) => { const n = new Map(); for (const j of inTab) for (const v of get(j)) n.set(v, (n.get(v) ?? 0) + 1); return [...n].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])); };
+  const change = (k, v) => { filters[k] = v; drawTools(); $(`by-${k}`)?.focus(); drawList(); $('list').scrollTop = 0; };
+  const choose = (k, label, options) => h('label', { class: 'pickone' }, h('span', {}, label), h('select', { id: `by-${k}`, class: filters[k] ? 'on' : null, onchange: (e) => change(k, e.target.value) }, options.map(([v, text]) => h('option', { value: v, selected: v === filters[k] }, text))));
+  const listed = (k, all, pairs) => [['', all], ...pairs.map(([v, n]) => [v, `${v} (${n})`]), ...(filters[k] && !pairs.some(([v]) => v === filters[k]) ? [[filters[k], `${filters[k]} (0)`]] : [])];
+  const tick = (k, label) => h('label', { class: 'tick' }, h('input', { type: 'checkbox', id: `by-${k}`, checked: filters[k], onchange: (e) => change(k, e.target.checked) }), label);
+  $('tabs').replaceChildren(...Object.entries(TABS).map(([k, [label, test]]) => h('button', { 'aria-pressed': String(k === tab), onclick: () => { tab = k; drawTools(); drawList(); $('list').scrollTop = 0; } }, `${label} (${jobs.filter(test).length.toLocaleString()})`)));
+  fill($('filters'),
+    choose('posted', 'Posted', POSTED),
+    choose('place', 'Place', listed('place', 'Anywhere', count((j) => j.places))),
+    choose('company', 'Company', listed('company', 'All companies', count((j) => [j.company]))),
+    S.profile.years !== null && tick('mine', `Asks for ${S.profile.years} years or less`),
+    tick('unopened', 'Not opened yet'),
+    h('label', { class: 'pickone sort' }, h('span', {}, 'Sort'), h('select', { onchange: (e) => { sort = e.target.value; drawList(); $('list').scrollTop = 0; } }, Object.entries(SORTS).map(([k, [text]]) => h('option', { value: k, selected: k === sort }, text)))));
+  if (resetSearch) $('q').value = filters.q;
+  const blocked = S.companies.filter((c) => c.status === 'blocked');
+  $('note').replaceChildren(...(blocked.length ? [h('details', {}, h('summary', {}, `${plural(blocked.length, 'site')} refused automated requests`), h('p', { class: 'links' }, 'Open them yourself: ', blocked.map((c) => link(c.url, c.name))))] : []));
+}
+
+function jobsView() {
+  let wait;
+  return [h('div', { class: 'tools' },
+    h('div', { class: 'row', id: 'tabs', role: 'group', 'aria-label': 'Show' }),
+    h('div', { class: 'row' }, h('input', { type: 'search', id: 'q', class: 'grow', 'aria-label': 'Search these jobs', placeholder: 'Search title, company, place, skill or job ID', value: filters.q, oninput: (e) => { clearTimeout(wait); wait = setTimeout(() => { filters.q = e.target.value.trim(); drawList(); $('list').scrollTop = 0; }, 150); } })),
+    h('div', { class: 'row', id: 'filters', role: 'group', 'aria-label': 'Filters' })),
+  h('div', { class: 'split' },
+    h('div', { class: 'pane' }, h('div', { class: 'count', id: 'count' }), h('ol', { id: 'list', class: 'rows' }, h('li', { class: 'empty' }, 'Loading...')), h('div', { class: 'foot' }, h('div', { id: 'note' }), h('p', { class: 'keys' }, 'Keys: J and K move, O opens, S saves, A applied, H hides'))),
+    h('article', { class: 'pane', id: 'detail', tabIndex: 0, 'aria-label': 'Selected job' }))];
+}
+
+document.addEventListener('keydown', (e) => {
+  if (view !== 'jobs' || !S?.ready || e.ctrlKey || e.metaKey || e.altKey || e.target.closest?.('input, select, textarea')) return;
+  const j = jobs.find((x) => x.id === picked);
+  const move = (by) => {
+    const list = shown();
+    const next = list[Math.min(list.length - 1, Math.max(0, list.findIndex((x) => x.id === picked) + by))];
+    if (next) { pick(next.id); rowOf(next.id)?.scrollIntoView({ block: 'nearest' }); }
+  };
+  const keys = { j: () => move(1), k: () => move(-1), o: () => j && openJob(j), s: () => j && save(j), a: () => j && applied(j), h: () => j && hide(j), '/': () => $('q').focus() };
+  const run = keys[e.key.toLowerCase()];
+  if (!run) return;
+  e.preventDefault();
+  Promise.resolve(run()).catch((x) => toast(x.message));
+});
+
+// ---------- Companies ----------
+const statusOf = (c) => {
+  if (!c.status) return h('p', { class: 'soft' }, 'Not checked yet');
+  if (c.status === 'ok') return h('p', { class: 'soft' }, c.matches ? h('a', { href: '#jobs', onclick: (e) => { e.preventDefault(); showCompany(c.name); } }, `${plural(c.matches, 'job')} for you`) : 'Nothing for you right now', c.note ? `. ${c.note}.` : '');
+  return h('p', { class: 'warn' }, c.note);
+};
+const addAll = (list) => act(async () => {
+  const r = await api('POST', 'companies', { companies: list.map(({ name, ats, board }) => ({ name, ats, board })) });
+  S = r.state;
+  toast(`Added ${r.added.length === 1 ? r.added[0] : plural(r.added.length, 'company', 'companies')}.`);
+  render();
+});
+function companiesView() {
+  const results = h('div', { 'aria-live': 'polite' });
+  const box = h('input', { type: 'text', id: 'find', placeholder: 'Company name, or a link to its careers page' });
+  const find = act(async () => {
+    const text = box.value.trim();
+    if (!text) return;
+    if (/[/.]/.test(text) && !/\s/.test(text)) {
+      results.replaceChildren(h('p', { class: 'soft' }, 'Opening that page...'));
+      try { const r = await api('POST', 'companies', { link: text }); S = r.state; toast(`Added ${r.added[0]}.`); render(); } catch (e) { results.replaceChildren(h('p', { class: 'warn' }, e.message)); }
+      return;
+    }
+    const hits = await api('GET', `companies/search?q=${encodeURIComponent(text)}`);
+    results.replaceChildren(hits.length ? h('ul', { class: 'list' }, hits.map((c) => h('li', { class: 'line' }, h('div', {}, h('h3', {}, link(c.url, c.name))), h('div', {}, h('button', { onclick: addAll([c]) }, 'Add')))))
+      : h('p', { class: 'warn' }, `"${text}" isn't in the list. Paste a link to its careers page instead.`));
+  });
+  const ideas = S.suggestions.slice(0, 60);
+  const best = ideas.slice(0, 30);
+  const check = S.companies.length > 0 && !S.lastCheck && !S.task.running;
+  const wide = S.wide && !S.wide.done && S.wide.next > 0;
+  return [
+    h('section', {}, h('h2', {}, S.companies.length ? `Companies you watch (${S.companies.length})` : 'Choose companies to watch'),
+      check && h('div', { class: 'row' }, h('button', { class: 'primary', onclick: act(() => start('check')) }, 'Check these for jobs')),
+      S.companies.length ? h('ul', { class: 'list' }, S.companies.map((c) => h('li', { class: 'line' }, h('div', {}, h('h3', {}, link(c.url, c.name)), statusOf(c)), h('div', {}, h('button', { class: 'quiet', 'aria-label': `Stop watching ${c.name}`, onclick: act(async () => { S = await api('DELETE', `companies/${encodeURIComponent(c.id)}`); toast(`Removed ${c.name}.`); render(); }) }, 'Remove'))))) : h('p', { class: 'soft' }, 'Start with the suggestions below, then add any others you like.')),
+    h('section', {}, h('h2', {}, 'Add a company'),
+      h('form', { class: 'row', onsubmit: (e) => { e.preventDefault(); find(); } }, h('div', { class: 'grow' }, h('label', { for: 'find', class: 'skip' }, 'Company name or careers link'), box), h('button', {}, 'Find')), results),
+    h('section', {}, h('div', { class: 'row spread' }, h('h2', {}, 'Suggested from your areas'), best.length > 1 && h('button', { class: S.companies.length ? null : 'primary', onclick: addAll(best) }, `Add the top ${best.length}`)),
+      h('div', { class: 'chips', role: 'group', 'aria-label': 'Areas' }, Object.entries(S.areas).map(([k, label]) => { const on = S.profile.domains.includes(k); return h('button', { 'aria-pressed': String(on), onclick: act(async () => { S = await api('PUT', 'profile', { ...S.profile, domains: on ? S.profile.domains.filter((d) => d !== k) : [...S.profile.domains, k] }); render(); }) }, label); })),
+      ideas.length ? h('ul', { class: 'list' }, ideas.map((c) => h('li', { class: 'line' }, h('div', {}, h('h3', {}, link(c.url, c.name)), h('p', { class: 'soft' }, c.domains.map((d) => S.areas[d]).join(', '))), h('div', {}, h('button', { onclick: addAll([c]) }, 'Add'))))) : h('p', { class: 'soft' }, S.profile.domains.length ? 'You already watch every suggestion for these areas.' : 'Pick one or more areas to see suggestions.')),
+    h('section', {}, h('h2', {}, 'Look beyond your list'), h('div', { class: 'panel pad' },
+      h('p', {}, 'Search about 13,000 more companies for your job titles and locations. It takes around 30 minutes, and you can keep using the app while it runs.'),
+      h('div', { class: 'row' }, h('button', { disabled: S.task.running, onclick: act(() => start('wide')) }, wide ? `Continue from ${S.wide.next.toLocaleString()}` : 'Start wide search'), S.wide?.done && h('span', { class: 'soft' }, `Last finished ${ago(S.wide.at)}`)))),
+    h('section', {}, h('h2', {}, 'Job boards'), h('div', { class: 'panel pad' }, boardsForm())),
+  ];
+}
+function boardsForm() {
+  const on = Object.fromEntries(S.boards.map((b) => [b.id, b.on]));
+  const save = (more = {}) => act(async () => { S = await api('PUT', 'boards', { ...on, ...more }); toast('Saved.'); render(); });
+  const id = h('input', { type: 'text', id: 'adz-id', autocomplete: 'off' });
+  const key = h('input', { type: 'password', id: 'adz-key', autocomplete: 'off' });
+  return [
+    S.boards.map((b) => h('label', { class: 'tick' }, h('input', { type: 'checkbox', checked: b.on, disabled: b.id === 'adzuna' && !S.adzunaReady, onchange: (e) => save({ [b.id]: e.target.checked })() }), h('span', {}, h('strong', {}, b.name), ` ${b.about}`))),
+    !S.adzunaReady && h('div', { class: 'row' }, h('div', { class: 'grow' }, h('label', { for: 'adz-id' }, 'Adzuna app ID'), id), h('div', { class: 'grow' }, h('label', { for: 'adz-key' }, 'Adzuna app key'), key),
+      h('button', { onclick: act(async () => { if (!id.value.trim() || !key.value.trim()) throw new Error('Enter both the app ID and the app key.'); S = await api('PUT', 'boards', { ...on, adzuna: true, adzunaId: id.value, adzunaKey: key.value }); toast('Adzuna is on.'); render(); }) }, 'Turn on'), link('https://developer.adzuna.com/signup', 'Get a free key')),
+  ];
+}
+
+// ---------- Skills ----------
+const addSkill = (field, skill, then) => act(async () => {
+  const p = S.profile;
+  S = await api('PUT', 'profile', { ...p, learning: p.learning.filter((s) => s !== skill), [field]: [...p[field].filter((s) => s !== skill), skill] });
+  toast(field === 'skills' ? `${skill} added to your skills.` : `${skill} added to the skills you're learning.`);
+  await then();
+});
+function skillsView() {
+  const box = h('div', {}, h('p', { class: 'soft' }, 'Loading...'));
+  const answer = h('p', { 'aria-live': 'polite' });
+  const top = h('p', {});
+  const input = h('input', { type: 'text', id: 'try', placeholder: 'For example: Rust, Kafka' });
+  const load = async () => {
+    const r = await api('GET', `skills?try=${encodeURIComponent(input.value)}`);
+    top.replaceChildren(r.jobs ? `${r.good.toLocaleString()} of the ${r.jobs.toLocaleString()} jobs found so far are good matches.` : 'Check for jobs first, then this page can compare them with your skills.',
+      r.learning.skills.length && r.jobs ? ` Finishing what you're learning (${r.learning.skills.join(', ')}) would add ${r.learning.gained}.` : '');
+    answer.textContent = r.tried.skills.length ? `Adding ${r.tried.skills.join(', ')} would give you ${plural(r.tried.gained, 'more good match', 'more good matches')}.` : '';
+    const most = Math.max(1, ...r.top.map((g) => g.gained));
+    box.replaceChildren(r.top.length ? h('ul', { class: 'list' }, r.top.map((g) => {
+      const fill = h('i');
+      fill.style.width = `${(g.gained / most) * 100}%`;
+      return h('li', { class: 'gain' }, h('strong', {}, g.skill), h('div', { class: 'meter', 'aria-hidden': 'true' }, fill), h('span', { class: 'soft' }, `+${plural(g.gained, 'good match', 'good matches')}, in ${plural(g.asked, 'job')}`),
+        h('div', { class: 'row' }, h('button', { onclick: addSkill('skills', g.skill, load) }, 'I have this'), S.profile.learning.includes(g.skill) ? h('span', { class: 'soft' }, 'Learning') : h('button', { class: 'quiet', onclick: addSkill('learning', g.skill, load) }, 'Learning it')));
+    })) : h('p', { class: 'soft' }, 'Nothing to show yet.'));
+  };
+  load().catch((e) => toast(e.message));
+  return [
+    h('section', {}, h('h2', {}, 'Which skills would open more jobs'), top, box),
+    h('section', {}, h('h2', {}, 'Try a skill'), h('form', { class: 'row', onsubmit: (e) => { e.preventDefault(); load().catch((x) => toast(x.message)); } }, h('div', { class: 'grow' }, h('label', { for: 'try', class: 'skip' }, 'Skills to try'), input), h('button', {}, 'See the difference')), answer),
+  ];
+}
+
+// ---------- LinkedIn ----------
+function linkedinView() {
+  const out = h('div', { 'aria-live': 'polite' });
+  const send = async (text) => {
+    out.replaceChildren(h('p', { class: 'soft' }, 'Reading the alert...'));
+    try {
+      const r = await api('POST', 'linkedin', new Blob([text], { type: 'text/plain' }));
+      const parts = [r.added && `${r.added} added`, r.matched && `${r.matched} matched to postings you already have`, r.known && `${r.known} seen before`].filter(Boolean);
+      out.replaceChildren(h('div', { class: 'panel pad' }, h('p', {}, `${plural(r.found, 'job')} read: ${parts.join(', ')}.`),
+        r.companies.length > 0 && h('div', { class: 'row' }, h('span', {}, `Watch ${r.companies.map((c) => c.name).join(', ')} too, to get full descriptions?`), h('button', { onclick: addAll(r.companies) }, r.companies.length === 1 ? 'Add it' : `Add all ${r.companies.length}`)),
+        r.added > 0 && h('div', { class: 'row' }, h('button', { onclick: showEverything }, 'See all jobs'))));
+    } catch (e) { out.replaceChildren(h('p', { class: 'warn' }, e.message)); }
+  };
+  const area = h('textarea', { id: 'alert', rows: '4', placeholder: 'Paste the alert email here', onpaste: (e) => { const html = e.clipboardData.getData('text/html'); if (html) { e.preventDefault(); send(html); } } });
+  const file = h('input', { type: 'file', accept: '.eml,.html,.htm,.txt', id: 'eml', onchange: async (e) => { for (const f of e.target.files) await send(await f.text()); e.target.value = ''; } });
+  return [
+    h('section', {}, h('h2', {}, '1. Turn on LinkedIn alerts'), h('p', {}, 'Open each search on LinkedIn and switch on "Set alert" with daily email. LinkedIn then does the searching for you. The other links open the same search on sites this app doesn\'t read.'),
+      h('ul', { class: 'list' }, S.links.map((l) => h('li', { class: 'line' }, h('h3', {}, l.title), h('div', { class: 'links' }, l.links.map(([name, url]) => link(url, name))))))),
+    h('section', {}, h('h2', {}, '2. Add the jobs from an alert email'), h('p', {}, 'Open the email, select all, copy, and paste it here. You can also save the email as a file and choose it.'),
+      h('label', { for: 'alert', class: 'skip' }, 'Alert email'), area, h('div', { class: 'row' }, h('button', { onclick: act(async () => { if (!area.value.trim()) throw new Error('Paste an alert email first.'); await send(area.value); }) }, 'Read this'), h('label', { for: 'eml', class: 'soft' }, 'or choose a saved email'), file), out),
+  ];
+}
+
+// ---------- Profile ----------
+async function saveProfile(change, focus) {
+  const next = { ...S.profile, ...change };
+  if (!next.titles.length) { toast('Keep at least one job title.'); return; }
+  S = await api('PUT', 'profile', next);
+  render();
+  if (focus) $(focus)?.focus();
+}
+function chips(field, label, hint, ideas = []) {
+  const id = `f-${field}`;
+  const input = h('input', { type: 'text', id, placeholder: 'Add, then press Enter' });
+  const add = (text) => act(() => saveProfile({ [field]: [...S.profile[field], ...text.split(',').map((s) => s.trim()).filter(Boolean)] }, id))();
+  return h('div', { class: 'field' }, h('label', { for: id }, label), hint && h('p', { class: 'soft' }, hint),
+    h('div', { class: 'chips' }, S.profile[field].map((x) => h('span', { class: 'chip' }, x, h('button', { 'aria-label': `Remove ${x}`, onclick: act(() => saveProfile({ [field]: S.profile[field].filter((y) => y !== x) })) }, '×'))),
+      h('form', { onsubmit: (e) => { e.preventDefault(); if (input.value.trim()) add(input.value); } }, input)),
+    ideas.length > 0 && h('div', { class: 'chips' }, h('span', { class: 'soft' }, 'Also fits you:'), ideas.map((t) => h('button', { onclick: () => add(t) }, `+ ${t}`))));
+}
+function resumeBox(first) {
+  const file = h('input', { type: 'file', accept: '.pdf,.docx,.txt,.md', id: 'resume', onchange: (e) => e.target.files[0] && send(e.target.files[0]) });
+  const note = h('p', { class: 'soft' }, 'PDF, Word or text. It is read on this computer and not kept. Only skills, titles, years and places are saved.');
+  const send = async (f) => {
+    note.textContent = `Reading ${f.name}...`;
+    try { S = await api('POST', 'resume', f, { 'x-file-name': encodeURIComponent(f.name) }); toast('Resume read. Check the details below.'); go('profile'); } catch (e) { note.textContent = e.message; note.className = 'warn'; }
+  };
+  const box = h('div', { class: 'drop', ondragover: (e) => { e.preventDefault(); box.classList.add('over'); }, ondragleave: () => box.classList.remove('over'), ondrop: (e) => { e.preventDefault(); box.classList.remove('over'); if (e.dataTransfer.files[0]) send(e.dataTransfer.files[0]); } },
+    h('label', { for: 'resume' }, first ? 'Choose your resume, or drop it here' : 'Read a newer resume'), file, note);
+  return box;
+}
+function profileView() {
+  const years = h('input', { type: 'number', id: 'years', min: '0', max: '50', step: '0.5', value: S.profile.years === null ? '' : String(S.profile.years), onchange: act(() => saveProfile({ years: years.value === '' ? null : Number(years.value) })) });
+  years.style.width = '110px';
+  return [
+    h('section', {}, h('div', { class: 'row spread' }, h('h2', {}, 'Your profile'), !S.companies.length && h('button', { class: 'primary', onclick: () => go('companies') }, 'Next: choose companies')),
+      h('p', { class: 'soft' }, 'Jobs are matched and scored on these details. Changes are saved as you make them.'),
+      h('div', { class: 'panel pad' },
+        chips('titles', 'Job titles you want', null, S.titleIdeas),
+        chips('locations', 'Where you want to work', 'A city or a country.'),
+        h('label', { class: 'tick' }, h('input', { type: 'checkbox', checked: S.profile.remote, onchange: (e) => act(() => saveProfile({ remote: e.target.checked }))() }), 'Include remote jobs open to these places'),
+        h('div', { class: 'field' }, h('label', { for: 'years' }, 'Years of experience'), years),
+        chips('skills', `Skills you have (${S.profile.skills.length})`, 'Add anything your resume leaves out.'),
+        chips('learning', 'Skills you want to add', 'These are marked on jobs, but they don\'t raise your score yet.'),
+        chips('avoid', 'Skip titles containing', 'For example: contract, night shift'),
+        chips('blocked', 'Companies to hide', 'Their jobs are left out, and they are not checked.'))),
+    h('section', {}, resumeBox(false)),
+  ];
+}
+function welcomeView() {
+  return [h('section', {}, h('h2', {}, 'Start with your resume'), h('p', {}, 'Job fetcher works out your skills and job titles, suggests companies, then checks their careers pages for openings that suit you.'), resumeBox(true),
+    h('div', { class: 'row' }, h('span', { class: 'soft' }, 'No resume to hand?'), h('button', { onclick: act(async () => { S = await api('PUT', 'profile', { ...S.profile, titles: ['Software Engineer'] }); go('profile'); }) }, 'Fill it in yourself')))];
+}
+
+function render() {
+  const wanted = location.hash.slice(1);
+  view = VIEWS[wanted] ? wanted : 'jobs';
+  drawTop();
+  document.title = S.ready ? `${VIEWS[view]} - Job fetcher` : 'Job fetcher';
+  const page = !S.ready ? welcomeView : { jobs: jobsView, companies: companiesView, skills: skillsView, linkedin: linkedinView, profile: profileView }[view];
+  document.body.classList.toggle('split-view', S.ready && view === 'jobs');
+  $('main').replaceChildren(...page());
+  if (!S.ready || view !== 'jobs') return;
+  if (jobs.length) { drawTools(); drawList(); }
+  loadJobs().catch((e) => toast(e.message));
+}
+
+if (EMBEDDED) document.addEventListener('click', (e) => {
+  const a = e.target.closest?.('a[target="_blank"]');
+  if (!a || e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+  e.preventDefault();
+  api('POST', 'open', { url: a.href }).catch((x) => toast(x.message));
+});
+
+window.addEventListener('hashchange', () => { render(); window.scrollTo(0, 0); });
+try {
+  S = await api('GET', 'state');
+  render();
+  poll();
+} catch (e) { $('main').replaceChildren(h('p', { class: 'warn' }, e.message)); }

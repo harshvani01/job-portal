@@ -1,0 +1,53 @@
+import { mkdirSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+
+export const DATA_DIR = process.env.JOB_FETCHER_DATA ?? path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'data');
+mkdirSync(DATA_DIR, { recursive: true });
+
+const db = new DatabaseSync(path.join(DATA_DIR, 'jobs.db'));
+db.exec(`
+  PRAGMA journal_mode = WAL;
+  PRAGMA busy_timeout = 5000;
+  CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS companies (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, ats TEXT NOT NULL, board TEXT NOT NULL,
+    watched INTEGER NOT NULL DEFAULT 1, status TEXT, note TEXT, total INTEGER, checked_at INTEGER
+  );
+  CREATE TABLE IF NOT EXISTS jobs (
+    id TEXT PRIMARY KEY, company_id TEXT NOT NULL, company TEXT NOT NULL, title TEXT NOT NULL, location TEXT NOT NULL DEFAULT '',
+    url TEXT NOT NULL, posted INTEGER, description TEXT NOT NULL DEFAULT '', reqs TEXT NOT NULL DEFAULT '[]', years INTEGER,
+    via TEXT NOT NULL, partial INTEGER NOT NULL DEFAULT 0, linkedin TEXT,
+    first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL, open INTEGER NOT NULL DEFAULT 1, state TEXT NOT NULL DEFAULT ''
+  );
+  CREATE INDEX IF NOT EXISTS jobs_company ON jobs (company_id);
+`);
+
+// Columns added after the first version.
+const columns = new Set(db.prepare('PRAGMA table_info(jobs)').all().map((c) => c.name));
+for (const name of ['opened_at', 'state_at']) if (!columns.has(name)) db.exec(`ALTER TABLE jobs ADD COLUMN ${name} INTEGER`);
+
+const prepared = new Map();
+const sql = (text) => { let s = prepared.get(text); if (!s) prepared.set(text, (s = db.prepare(text))); return s; };
+export const all = (text, ...args) => sql(text).all(...args);
+export const one = (text, ...args) => sql(text).get(...args);
+export const run = (text, ...args) => sql(text).run(...args);
+
+export const close = () => db.close();
+
+export function transaction(work) {
+  db.exec('BEGIN');
+  try { const r = work(); db.exec('COMMIT'); return r; } catch (e) { db.exec('ROLLBACK'); throw e; }
+}
+
+export const getSetting = (key, fallback = null) => { const r = one('SELECT value FROM settings WHERE key = ?', key); return r ? JSON.parse(r.value) : fallback; };
+export const setSetting = (key, value) => run('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value', key, JSON.stringify(value));
+
+export function saveJob(j) {
+  run(`INSERT INTO jobs (id, company_id, company, title, location, url, posted, description, reqs, years, via, partial, linkedin, first_seen, last_seen)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (id) DO UPDATE SET company = excluded.company, title = excluded.title, location = excluded.location, url = excluded.url, posted = COALESCE(jobs.posted, excluded.posted),
+         description = excluded.description, reqs = excluded.reqs, years = excluded.years, partial = excluded.partial, last_seen = excluded.last_seen, open = 1`,
+  j.id, j.companyId, j.company, j.title, j.location, j.url, j.posted ?? null, j.description, JSON.stringify(j.reqs), j.years ?? null, j.via, j.partial ? 1 : 0, j.linkedin ?? null, j.now, j.now);
+}
