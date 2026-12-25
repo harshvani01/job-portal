@@ -1,4 +1,4 @@
-import { S, act, ago, api, fill, h, link, plural, showEverything, toast, use } from './app.js';
+import { S, act, ago, api, fill, h, link, planned, plural, showEverything, toast, use, when } from './app.js';
 
 /** Choices and connections: the daily check, AI, mailbox, form answers. Loaded once, then kept up to date. */
 export let setup = null;
@@ -20,14 +20,43 @@ export function settingsView() {
     setup?.unreadable && h('p', { class: 'warn' }, "Your saved key, mailbox, resume and answers can't be opened. If this computer is just busy, reload this page in a minute. If they come from another Windows account or computer, enter them again. The old file is then kept beside the new one, as data\\private.json.old-...."),
     section((redraw) => {
       const { daily } = setup;
-      const save = (more) => act(async () => { await change('PUT', 'daily', { ...daily, ...more }); toast('Saved.'); redraw(); })();
+      const save = async (more) => { await change('PUT', 'daily', { ...setup.daily, ...more }); planned(setup.daily.next); toast('Saved.'); };
+      const saveAndDraw = (more) => act(async () => { await save(more); redraw(); })();
+      const next = h('p', { role: 'status' });
+      const showNext = () => { next.textContent = !setup.daily.on ? 'The app only checks when you press Check for new jobs.' : setup.daily.next ? `The next check is ${when(setup.daily.next)}.` : 'It starts once you have pressed Check for new jobs for the first time.'; };
+      showNext();
+      const boxes = [];
+      let wait;
+      const chosen = (without) => [...new Set(boxes.filter((b) => b !== without).map((b) => b.time))].sort();
+      // A time box reports every key and click. So it's saved after a short pause, and stays as it is meanwhile.
+      const saveTimes = act(async () => {
+        clearTimeout(wait);
+        if (chosen().join() === setup.daily.times.join()) return;
+        await save({ times: chosen() });
+        if (chosen().length < boxes.length) redraw(); else showNext();
+      });
+      const timeBox = (time) => {
+        const input = h('input', { type: 'time', 'aria-label': 'Time of a daily check', value: time, required: true, disabled: !daily.on,
+          onchange: () => { if (input.value) box.time = input.value; clearTimeout(wait); wait = setTimeout(saveTimes, 900); },
+          onblur: () => { input.value = box.time; saveTimes(); } });
+        const box = { time, input };
+        boxes.push(box);
+        return h('span', { class: 'time' }, input, daily.times.length > 1 && h('button', { class: 'icon', 'aria-label': 'Remove this time', title: 'Remove', disabled: !daily.on, onclick: () => { clearTimeout(wait); saveAndDraw({ times: chosen(box) }); } }, '×'));
+      };
+      const add = act(async () => {
+        const time = ['18:00', '13:00', '21:00', '10:00', '15:00', '08:00'].find((x) => !chosen().includes(x));
+        await save({ times: [...chosen(), time] });
+        redraw();
+        [...document.querySelectorAll('.time input')].find((b) => b.value === time)?.focus();
+      });
       return [
-        h('h2', {}, 'Every morning'),
+        h('h2', {}, 'When to check'),
         h('div', { class: 'panel pad' },
-          h('div', { class: 'row' }, h('label', { class: 'tick' }, h('input', { type: 'checkbox', checked: daily.on, onchange: (e) => save({ on: e.target.checked }) }), 'Check for new jobs every day at'),
-            h('input', { type: 'time', 'aria-label': 'Time of the daily check', value: daily.at, required: true, disabled: !daily.on, onchange: (e) => e.target.value && save({ at: e.target.value }) })),
-          h('p', { class: 'soft' }, 'The app then picks up to 10 jobs for the Today list. If the computer is off or asleep at that time, it checks as soon as it can. The app has to be running.'),
-          setup.windows && h('div', { class: 'row' }, h('label', { class: 'tick' }, h('input', { type: 'checkbox', checked: daily.notify, disabled: !daily.on, onchange: (e) => save({ notify: e.target.checked }) }), 'Show a notification when the list is ready'),
+          h('div', { class: 'row' }, h('label', { class: 'tick' }, h('input', { type: 'checkbox', checked: daily.on, onchange: (e) => saveAndDraw({ on: e.target.checked }) }), 'Check for new jobs every day at'),
+            daily.times.map(timeBox), daily.times.length < 6 && h('button', { class: 'quiet', disabled: !daily.on, onclick: add }, 'Add a time')),
+          next,
+          h('p', { class: 'soft' }, 'The first check of the day picks up to 10 jobs for the Today list, and later ones can add up to 5 more. If the computer is off or asleep at that time, the app checks as soon as it can. It has to be running.'),
+          setup.windows && h('div', { class: 'row' }, h('label', { class: 'tick' }, h('input', { type: 'checkbox', checked: daily.notify, disabled: !daily.on, onchange: (e) => saveAndDraw({ notify: e.target.checked }) }), 'Show a notification when jobs are picked'),
             h('button', { class: 'quiet', onclick: act(async () => { await api('POST', 'notify'); toast('Sent. If nothing appeared, check that Windows notifications are on.'); }) }, 'Show one now')),
           setup.windows && h('label', { class: 'tick' }, h('input', { type: 'checkbox', checked: setup.startup, onchange: (e) => act(async () => { await change('PUT', 'startup', { on: e.target.checked }); toast(setup.startup ? 'Job fetcher will start in a minimised window when you sign in.' : 'It no longer starts by itself.'); redraw(); })() }), 'Start Job fetcher when I sign in to Windows')),
       ];
@@ -86,7 +115,7 @@ function mailbox(redraw) {
       toast('Connected. Reading your alerts...');
       const r = await api('POST', 'mail'); setup = r.settings; use(r.state); toast(`${counted(r.last)}.`); redraw();
     })(); } },
-      h('p', {}, "The app then reads your job alerts every morning, from LinkedIn, Naukri, Indeed and companies' own careers sites."),
+      h('p', {}, "The app then reads your job alerts with every check, from LinkedIn, Naukri, Indeed and companies' own careers sites."),
       h('ol', { class: 'steps' },
         h('li', {}, 'In your Google Account, turn on ', link('https://myaccount.google.com/signinoptions/twosv', '2-Step Verification'), ' if it is off.'),
         h('li', {}, 'Create an ', link('https://myaccount.google.com/apppasswords', 'app password'), ' and name it Job fetcher.'),

@@ -8,17 +8,17 @@ const dir = mkdtempSync(path.join(tmpdir(), 'job-fetcher-'));
 process.env.JOB_FETCHER_DATA = dir;
 const db = await import('../src/db.js');
 const { addMany, matchName, splitNames } = await import('../src/companies.js');
-const { checkAll, checkNew, getProfile, importJobs, rankedJobs, task } = await import('../src/engine.js');
+const { checkAll, checkNew, getProfile, importJobs, rankedJobs, stopTask, task } = await import('../src/engine.js');
 const { concernsAbout, isGig } = await import('../src/fit.js');
 const { groupRepeats } = await import('../src/repeats.js');
 const { skillSet } = await import('../src/skills.js');
 const { createServer } = await import('../src/server.js');
-const { isDue, seenToday, tick, updateToday } = await import('../src/today.js');
+const { dayStart, getDaily, isDue, nextCheck, seenToday, setDaily, tick, updateToday } = await import('../src/today.js');
 const realFetch = globalThis.fetch;
 after(() => { globalThis.fetch = realFetch; db.close(); rmSync(dir, { recursive: true, force: true }); });
 
 const reply = (body, status = 200) => new Response(typeof body === 'string' ? body : JSON.stringify(body), { status });
-const at = (hour, day = 10) => new Date(2027, 0, day, hour).getTime();
+const at = (hour, day = 10, month = new Date(2027, 0).getTime()) => new Date(new Date(month).getFullYear(), new Date(month).getMonth(), day, hour).getTime();
 const TEXT = 'Requirements\n- Go and Kubernetes\n- 4+ years of experience\nYou will build and run the services that schedule work across thousands of machines, and take part in design reviews and on-call. ';
 let count = 0;
 function addJob(company, { title = 'Senior Software Engineer', text = `${TEXT} Team ${'abcdefghijklmnopqrstuvwxyz'[count % 26].repeat(8)} ${'zyxwvuts'[Math.floor(count / 26)]}`, seen = at(7), location = 'Bengaluru, India', posted = seen } = {}) {
@@ -75,6 +75,24 @@ test('the daily check is due once a day, and catches up after the computer was o
   assert.equal(isDue(at(15, 11)), false);
 });
 
+test('checks at each of the times you choose', () => {
+  assert.deepEqual(getDaily().times, ['08:00']);
+  db.setSetting('daily', { on: true, at: '07:30', notify: false });
+  assert.deepEqual([getDaily().times, getDaily().notify], [['07:30'], false], 'a time chosen in the first version is kept');
+  for (const times of [[], ['25:00'], ['8:00'], 'x', ['01:00', '02:00', '03:00', '04:00', '05:00', '06:00', '07:00']]) assert.throws(() => setDaily({ times }), /Choose/);
+  setDaily({ times: ['18:00', '08:00', '18:00'] });
+  assert.deepEqual(getDaily().times, ['08:00', '18:00']);
+  assert.equal(nextCheck(at(9)), null, 'nothing is planned before the first check ever');
+  db.setSetting('lastCheck', { at: at(8) });
+  assert.deepEqual([isDue(at(17)), nextCheck(at(17))], [false, at(18)]);
+  assert.deepEqual([isDue(at(19)), nextCheck(at(19))], [true, at(19)], 'due now');
+  db.setSetting('lastCheck', { at: at(18) });
+  assert.deepEqual([isDue(at(23)), nextCheck(at(23))], [false, at(8, 11)]);
+  assert.deepEqual([dayStart(at(23)), dayStart(at(7, 11))], [at(8), at(8)], 'the evening check does not start a new day');
+  setDaily({ times: ['08:00'], on: false });
+  assert.equal(nextCheck(at(9)), null);
+});
+
 test("today's list puts new arrivals first, limits each company, and offers each job once", () => {
   for (let i = 0; i < 8; i++) addJob('Oracle');
   for (const c of ['Stripe', 'Adobe', 'Cisco', 'Notion', 'Figma', 'Canva', 'Miro', 'Zoom', 'Slack', 'Box']) addJob(c);
@@ -99,16 +117,49 @@ test("today's list puts new arrivals first, limits each company, and offers each
   assert.ok(!updateToday(at(8, 13)).some((j) => j.score < 65));
 });
 
-test('the morning check waits for a connection, and failing everywhere does not count as checked', async () => {
+test('an evening check adds to the list of the day, and tells you only about what it added', async () => {
+  const [morning, evening] = ['08:00', '18:00'].map((t) => new Date(new Date().setHours(Number(t.slice(0, 2)), 0, 0, 0)).getTime());
+  setDaily({ times: ['08:00', '18:00'] });
   await addMany('https://boards.greenhouse.io/acme');
-  db.setSetting('daily', { on: true, at: '00:00' });
+  const first = addJob('Globex', { seen: morning });
+  db.setSetting('lastCheck', { at: morning });
+  updateToday(morning + 1);
+  const told = [];
+  // The check itself stamps its results with the real time, so the clock is moved to that evening.
+  const { now } = Date;
+  Date.now = () => evening + 1000;
+  try {
+    acmeLists([1, 'Bengaluru']);
+    const run = () => tick({ also: [], done: (list, more) => { told.push([list.map((j) => j.id), more]); }, online: async () => true });
+    await run();
+    assert.deepEqual(told, [[['greenhouse:acme:1'], true]]);
+    assert.deepEqual(db.getSetting('today').ids, [first, 'greenhouse:acme:1']);
+    await run();
+    assert.equal(told.length, 1, 'once');
+    setDaily({ times: ['08:00', '18:01'] });
+    Date.now = () => evening + 90_000;
+    await run();
+    assert.deepEqual(told[1], [[], true], 'a time just changed works right away, and there is nothing to tell');
+
+    setDaily({ times: ['08:00', '18:02'] });
+    Date.now = () => evening + 150_000;
+    globalThis.fetch = async () => { stopTask(); return reply({ jobs: [] }); };
+    await run();
+    assert.equal(nextCheck(), at(8, 1 + new Date(evening).getDate(), evening), 'one you stop waits until the next planned time');
+  } finally { Date.now = now; }
+});
+
+test('the planned check waits for a connection, and failing everywhere does not count as checked', async () => {
+  await addMany('https://boards.greenhouse.io/acme');
+  setDaily({ times: ['00:00'] });
   db.setSetting('lastCheck', { at: 1 });
   const noon = new Date().setHours(12, 0, 0, 0);
   const minute = 60_000;
   let made = 0;
   const run = (now, online = true) => tick({ also: [], done: () => { made++; }, now, online: async () => online });
+  const last = task.startedAt;
   await run(noon, false);
-  assert.equal(task.kind, null, 'nothing is started without a connection');
+  assert.equal(task.startedAt, last, 'nothing is started without a connection');
   globalThis.fetch = async () => reply('<html>Sign in to this Wi-Fi</html>');
   await run(noon);
   assert.deepEqual([db.getSetting('lastCheck').at, made], [1, 0]);

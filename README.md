@@ -1,6 +1,6 @@
 # Job fetcher
 
-Finds job openings that suit your resume, ranks them, and picks a short list for you every morning. It runs on your own computer. An AI key and your mailbox are optional extras.
+Finds job openings that suit your resume, ranks them, and picks a short list for you every day. It runs on your own computer. An AI key and your mailbox are optional extras.
 
 ## Start
 
@@ -17,7 +17,7 @@ Your browser opens at http://localhost:4321.
 2. **Companies:** add the suggested ones, or paste a whole list of names.
 3. **Jobs:** press **Check for new jobs**. Jobs appear as each site answers. The first check takes a few minutes, and later ones are quicker.
 
-After that, leave it running. It checks every morning at 8:00, puts up to 10 jobs in **Today**, and shows a Windows notification. If the computer was off or asleep, it catches up later. Under **Settings** you can change the time and have it start when you sign in to Windows.
+After that, leave it running. It checks every day at 8:00, puts up to 10 jobs in **Today**, and shows a Windows notification. If the computer was off or asleep, it catches up later. Under **Settings** you can choose other times, up to six a day, and have it start when you sign in to Windows.
 
 `npm run check` does one check from a terminal instead.
 
@@ -29,14 +29,14 @@ Every change to `main` is tested and published as a container image for Intel an
 docker run -d --name job-fetcher -p 127.0.0.1:4321:4321 -v job-fetcher:/data -e TZ=Asia/Kolkata ghcr.io/harshvani01/job-portal:latest
 ```
 
-Then open http://localhost:4321. Your data is kept in the `job-fetcher` volume, so it survives updates. It starts empty, separate from the `data` folder that `npm start` uses. Set `TZ` to your own time zone, so the morning check runs at the right time. A container can't show Windows notifications.
+Then open http://localhost:4321. Your data is kept in the `job-fetcher` volume, so it survives updates. It starts empty, separate from the `data` folder that `npm start` uses. Set `TZ` to your own time zone, so the daily check runs at the right time. A container can't show Windows notifications.
 
 Keep the `127.0.0.1` part. The app has no login, so without it anyone on your network could open it, including your resume.
 
 ## What the pages do
 
 - **Jobs:** every job found, on the left. The one you pick is on the right, with the skills you have, the ones you're missing, and the full description.
-  - **Today** holds the morning's picks: new arrivals first, at most three from one company, and each job only once. **Good matches** are those scoring 65 or more out of 100.
+  - **Today** holds the day's picks: new arrivals first, at most three from one company, and each job only once. Later checks on the same day can add up to 5 more. **Good matches** are those scoring 65 or more out of 100.
   - Filter by date, place, company or years asked for, and hide companies you don't want. **Copy all links** copies the links of the jobs in the list, one per line, so filters apply.
   - An ad that a company posts several times is shown once, with links to the others.
   - Keys: J and K move, O opens, S saves, A marks as applied, H hides, / searches.
@@ -44,7 +44,7 @@ Keep the `127.0.0.1` part. The app has no login, so without it anyone on your ne
 - **Skills:** how many more good matches each missing skill would give you.
 - **Alerts:** connect a mailbox, and the app reads your job alert emails with every check. See below.
 - **Profile:** your titles, places and skills, your resume, and your usual answers for application forms, ready to copy from any job.
-- **Settings:** the morning check, and the AI for your resume.
+- **Settings:** when to check, and the AI for your resume.
 
 ## Job alert emails
 

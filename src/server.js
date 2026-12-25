@@ -20,7 +20,7 @@ import { DOMAINS, normalizeSkill, skillSet } from './skills.js';
 import { backupLink, careersUrl } from './sources/index.js';
 import { guessName, hasName, madeResume, makeResume, prepare, resumeFileName } from './tailor.js';
 import { companyKey } from './text.js';
-import { dueTime, getDaily, isDue, seenToday, tick, updateToday } from './today.js';
+import { dayStart, getDaily, isDue, nextCheck, seenToday, setDaily, tick, updateToday } from './today.js';
 import { ON_WINDOWS, notify, setStartsWithWindows, startsWithWindows } from './windows.js';
 
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
@@ -70,7 +70,7 @@ function state() {
       : { ...c, url: careersUrl(c), matches: matches[c.id] ?? 0 })),
     suggestions: suggestCompanies(profile), titleIdeas: suggestTitles(profile.skills).filter((t) => !profile.titles.includes(t)),
     boards: BOARDS.map((b) => ({ ...b, on: getSetting('boards', { himalayas: true, adzuna: false })[b.id] === true })), adzunaReady: !!(keys.adzunaId && keys.adzunaKey),
-    lastCheck: getSetting('lastCheck'), wide: getSetting('wide'), task, links: searchLinks(profile),
+    lastCheck: getSetting('lastCheck'), nextCheck: nextCheck(), wide: getSetting('wide'), task, links: searchLinks(profile),
   };
 }
 
@@ -78,7 +78,7 @@ function state() {
 async function settings() {
   const { unreadable = false, resume = null, answers = [] } = await loadPrivate();
   return {
-    daily: getDaily(), windows: ON_WINDOWS && HAS_BROWSER, startup: startsWithWindows(), encrypted: ENCRYPTED, unreadable,
+    daily: { ...getDaily(), next: nextCheck() }, windows: ON_WINDOWS && HAS_BROWSER, startup: startsWithWindows(), encrypted: ENCRYPTED, unreadable,
     ai: await aiStatus(), mail: await mailStatus(), answers,
     resume: resume && { name: resume.name, at: resume.at, person: resume.person ?? guessName(resume.text), confirmed: !!resume.person },
   };
@@ -93,7 +93,7 @@ function jobList() {
   // "New" lasts until the next morning, so checking again later in the day doesn't clear it.
   // After the very first check everything is new, and marking it would say nothing.
   const first = jobs.reduce((min, j) => Math.min(min, j.first_seen), Infinity);
-  const since = Math.max(Math.min(getSetting('lastCheck')?.at ?? 0, dueTime(Date.now())), first + 1);
+  const since = Math.max(Math.min(getSetting('lastCheck')?.at ?? 0, dayStart()), first + 1);
   const refOf = (j) => { const ref = j.id.slice(j.company_id.length + 1); return ref.includes('://') || j.via === 'email' ? null : ref; };
   return {
     today: getSetting('today'),
@@ -201,12 +201,7 @@ async function api(req, url) {
     }
     case 'POST /api/seen': seenToday(); return { ok: true };
     case 'GET /api/settings': return settings();
-    case 'PUT /api/daily': {
-      const d = await json(req);
-      need(/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(d.at), 'Choose a time');
-      setSetting('daily', { on: d.on !== false, at: d.at, notify: d.notify !== false });
-      return settings();
-    }
+    case 'PUT /api/daily': { const d = await json(req); try { setDaily(d); } catch (e) { throw new Refused(e.message); } return settings(); }
     case 'PUT /api/startup': need(ON_WINDOWS && HAS_BROWSER, 'This only works on Windows'); await told(setStartsWithWindows((await json(req)).on === true)); return settings();
     case 'POST /api/notify': need(ON_WINDOWS && HAS_BROWSER, 'This only works on Windows'); await told(notifyToday(updateToday(), req.headers.host)); return { ok: true };
     case 'PUT /api/ai': await told(connectAi(await json(req))); return settings();
@@ -238,9 +233,9 @@ async function api(req, url) {
 }
 
 /** Tells the person about today's list, in a Windows notification that opens it. */
-async function notifyToday(list, host) {
+async function notifyToday(list, host, more = false) {
   const lines = list.slice(0, 3).map((j) => `${j.score}  ${j.title.trim()}, ${j.company}`);
-  await notify({ title: list.length ? `${list.length} ${list.length === 1 ? 'job' : 'jobs'} picked for you today` : 'Nothing new worth your time today', lines, url: `http://${host}/#jobs` });
+  await notify({ title: list.length ? `${list.length} ${more ? 'more ' : ''}${list.length === 1 ? 'job' : 'jobs'} picked for you today` : 'Nothing new worth your time today', lines, url: `http://${host}/#jobs` });
 }
 
 const HEADERS = {
@@ -299,8 +294,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     openPage(address);
     // When a check is due the list is made after it, so that new arrivals come first.
     if (getSetting('lastCheck') && !isDue()) updateToday();
-    // Looks every minute whether the day's check is due, so it also catches up after sleep.
-    const look = async () => tick({ also: await mailToCheck(), done: async (list) => { if (getDaily().notify && ON_WINDOWS && HAS_BROWSER && list.length) await notifyToday(list, `localhost:${server.address().port}`); } }).catch((e) => console.error(e.message)).finally(startWaiting);
+    // Looks every minute whether a planned check is due, so it also catches up after sleep.
+    const look = async () => tick({ also: await mailToCheck(), done: async (list, more) => { if (getDaily().notify && ON_WINDOWS && HAS_BROWSER && list.length) await notifyToday(list, `localhost:${server.address().port}`, more); } }).catch((e) => console.error(e.message)).finally(startWaiting);
     setInterval(look, 60_000);
     look();
   });

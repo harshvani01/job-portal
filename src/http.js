@@ -19,7 +19,9 @@ let stop = null;
 export const useStopSignal = (signal) => { stop = signal; };
 const checkStopped = () => { if (stop?.aborted) throw new Error('Stopped'); };
 
+// When each site can be asked again. This clock never goes back, unlike the computer's own, which can be corrected.
 const nextFree = new Map();
+const clock = () => performance.now();
 function sleep(ms) {
   const signal = stop;
   return new Promise((resolve) => {
@@ -36,7 +38,7 @@ function paceFor(host) {
 
 async function waitTurn(host) {
   const [key, gap] = paceFor(host);
-  const now = Date.now();
+  const now = clock();
   const at = Math.max(now, nextFree.get(key) ?? 0);
   nextFree.set(key, at + gap);
   if (at > now) await sleep(at - now);
@@ -82,7 +84,7 @@ export async function request(url, { method = 'GET', json, accept = 'application
       const asked = Number(res.headers.get('retry-after')) * 1000;
       const [key, gap] = paceFor(hostname);
       const pause = Math.min(asked > 0 ? asked : 12_000 * 2.5 ** (attempt - 1), 90_000);
-      nextFree.set(key, Math.max(nextFree.get(key) ?? 0, Date.now() + pause + gap));
+      nextFree.set(key, Math.max(nextFree.get(key) ?? 0, clock() + pause + gap));
       continue;
     }
     if (res.status === 429) throw new BlockedError('The site asked us to slow down');

@@ -40,6 +40,13 @@ export function ago(ms) {
   return days === 1 ? 'yesterday' : days < 60 ? `${days} days ago` : `${Math.round(days / 30)} months ago`;
 }
 
+/** A time to come, such as "today at 6:00 PM". */
+export function when(ms) {
+  if (ms <= Date.now()) return 'in a moment';
+  return `${new Date(ms).toDateString() === new Date().toDateString() ? 'today' : 'tomorrow'} at ${clock(ms)}`;
+}
+export const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+
 let toastTimer;
 export function toast(text, action) {
   $('toast').replaceChildren(h('div', {}, text, action && h('button', { onclick: act(async () => { $('toast').replaceChildren(); await action[1](); }) }, action[0])));
@@ -66,13 +73,18 @@ export const act = (work) => async (e) => {
 
 export function go(to) { if (location.hash === `#${to}`) render(); else location.hash = to; }
 
-const lastChecked = () => (S.lastCheck ? `Last checked ${ago(S.lastCheck.at)}` : 'Not checked yet');
+const lastChecked = () => (S.lastCheck ? `Checked ${ago(S.lastCheck.at)}` : 'Not checked yet');
+/** Says when the app checks next, and leads to where that can be changed. */
+const nextLink = () => h('a', { href: '#settings', id: 'next', title: `${S.nextCheck ? `The next check is ${when(S.nextCheck)}` : 'The app only checks when you press the button'}. Change this in Settings.` },
+  !S.nextCheck ? 'Daily check is off' : S.nextCheck <= Date.now() ? 'Next in a moment' : `Next at ${clock(S.nextCheck)}`);
+/** Takes in newly chosen times without loading everything again. */
+export const planned = (next) => { S.nextCheck = next; drawTop(); };
 function drawTop() {
   $('nav').replaceChildren(...(S.ready ? Object.entries(VIEWS).map(([k, label]) => h('a', { href: `#${k}`, 'aria-current': k === view ? 'page' : null }, k === 'jobs' && S.jobCount ? `Jobs (${S.jobCount.toLocaleString()})` : label)) : []));
   const busy = S.task.running;
   const canCheck = S.ready && (S.companies.length || S.lastCheck);
-  $('check').replaceChildren(...(canCheck ? [
-    h('span', { class: 'soft', id: 'last' }, lastChecked()),
+  fill($('check'), ...(canCheck ? [
+    h('span', { class: 'soft' }, h('span', { id: 'last' }, lastChecked()), S.lastCheck && !busy && [' · ', nextLink()]),
     h('button', { class: 'primary', disabled: busy, onclick: act(async () => { await start('check'); }) }, busy ? 'Checking...' : 'Check for new jobs'),
   ] : []));
   drawProgress();
@@ -88,7 +100,7 @@ function drawProgress() {
     h('button', { class: 'quiet', onclick: act(async () => { await api('POST', 'stop'); }) }, 'Stop')));
 }
 
-/** Every minute: keeps "Last checked" right, and shows a check that the app started by itself. */
+/** Every minute: keeps "Checked ... ago" right, and shows a check that the app started by itself. */
 async function keepCurrent() {
   if (document.hidden || !S?.ready) return;
   if ($('last')) $('last').textContent = lastChecked();
@@ -362,7 +374,7 @@ function nothing() {
   if (active()) return [h('p', {}, 'No jobs fit these filters.')];
   if (S.task.running && !jobs.length) return [h('p', {}, 'Looking for jobs. They appear here as each site answers.')];
   if (!jobs.length && !S.lastCheck) return [h('p', {}, 'No jobs yet. Choose some companies, then check for new jobs.'), h('button', { class: 'primary', onclick: () => go('companies') }, 'Choose companies')];
-  if (tab === 'today') return [h('p', {}, 'Nothing is left on today\'s list. The next one is picked after the morning check.'), h('button', { onclick: () => { tab = 'good'; drawTools(); drawList(); } }, 'See all good matches')];
+  if (tab === 'today') return [h('p', {}, `Nothing is left on today's list. ${S.nextCheck ? `The next check is ${when(S.nextCheck)}.` : 'The daily check is off.'}`), h('button', { onclick: () => { tab = 'good'; drawTools(); drawList(); } }, 'See all good matches')];
   return [h('p', {}, tab === 'all' ? 'No jobs match your titles and locations. Try adding titles or companies.' : 'Nothing here yet.')];
 }
 

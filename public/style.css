@@ -34,6 +34,7 @@ button.quiet:hover:not(:disabled) { background: var(--sunken); color: var(--ink)
 button[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); }
 input[type="text"], input[type="number"], input[type="search"], input[type="password"], input[type="time"], textarea { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 6px 10px; min-height: 36px; width: 100%; }
 input[type="time"] { width: auto; }
+.time { display: inline-flex; align-items: center; gap: 2px; }
 label { font-weight: 600; }
 
 .top { position: sticky; top: 0; z-index: 3; background: var(--surface); border-bottom: 1px solid var(--line); }

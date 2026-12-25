@@ -42,5 +42,5 @@ export const setStartsWithWindows = (on) => powershell(`${SETTINGS}
 if ($d.on) {
   $s = (New-Object -ComObject WScript.Shell).CreateShortcut($d.file)
   $s.TargetPath = $d.node; $s.Arguments = 'src\\server.js --no-open'; $s.WorkingDirectory = $d.folder; $s.WindowStyle = 7
-  $s.Description = 'Checks for new jobs every morning'; $s.Save()
+  $s.Description = 'Checks for new jobs every day'; $s.Save()
 } elseif (Test-Path -LiteralPath $d.file) { Remove-Item -LiteralPath $d.file }`, JSON.stringify({ on, file: SHORTCUT, node: process.execPath, folder: PROJECT }));

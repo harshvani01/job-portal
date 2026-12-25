@@ -11,26 +11,50 @@ const MORE_LATER = 5;
 const AT_LEAST = 5;
 const PER_COMPANY = 3;
 const TOO_OLD = 60 * DAY;
+const MOST_TIMES = 6;
 
-/** When to check each day, and whether to show a notification afterwards. */
-export const getDaily = () => ({ on: true, at: '08:00', notify: true, ...getSetting('daily', {}) });
-
-/** The latest moment a daily check was meant to run, `days` from today's or yesterday's. */
-export function dueTime(now, days = 0) {
-  const [hour, minute] = getDaily().at.split(':').map(Number);
-  const due = new Date(now);
-  due.setHours(hour, minute, 0, 0);
-  if (due > now) days--;
-  return due.setDate(due.getDate() + days);
+/** The times to check each day, earliest first, and whether to show a notification afterwards. */
+export function getDaily() {
+  // The first version kept a single time.
+  const { at = '08:00', ...saved } = getSetting('daily', {});
+  return { on: true, notify: true, times: [at], ...saved };
+}
+export function setDaily({ on, notify, times }) {
+  const chosen = [...new Set(Array.isArray(times) ? times : [])].sort();
+  if (!chosen.length || !chosen.every((t) => /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(t))) throw new Error('Choose a time');
+  if (chosen.length > MOST_TIMES) throw new Error(`Choose up to ${MOST_TIMES} times`);
+  setSetting('daily', { on: on !== false, notify: notify !== false, times: chosen });
+  waitUntil = 0;
 }
 
+/** The last of these times of day that has passed, or the first still to come. */
+function moment(now, times, { next = false } = {}) {
+  const moments = times.map((t) => {
+    const d = new Date(now);
+    d.setHours(...t.split(':').map(Number), 0, 0);
+    if (next ? d <= now : d > now) d.setDate(d.getDate() + (next ? 1 : -1));
+    return d.getTime();
+  });
+  return next ? Math.min(...moments) : Math.max(...moments);
+}
+/** When the current day began, which is at its first planned check. A Today list and "new" marks last until the next day begins. */
+export const dayStart = (now = Date.now()) => moment(now, getDaily().times.slice(0, 1));
+
 /**
- * True once the day's check is due and hasn't happened. A computer that was off or asleep catches up later.
+ * True once a planned check is due and hasn't happened. A computer that was off or asleep catches up later.
  * The very first check is left to the person, who may still be choosing companies.
  */
 export function isDue(now = Date.now()) {
   const last = getSetting('lastCheck')?.at;
-  return getDaily().on && !!last && last < dueTime(now);
+  const { on, times } = getDaily();
+  return on && !!last && last < moment(now, times);
+}
+/** When the app will next check by itself, or null when it won't. */
+export function nextCheck(now = Date.now()) {
+  const { on, times } = getDaily();
+  if (!on || !getSetting('lastCheck')) return null;
+  // After a stopped or failed check it waits a while, although one is due.
+  return isDue(now) ? Math.max(now, waitUntil) : moment(now, times, { next: true });
 }
 
 /**
@@ -43,8 +67,8 @@ export function updateToday(now = Date.now()) {
   const named = (list) => list.map((id) => jobs.find((j) => j.id === id)).filter(Boolean);
   // While a check is running its jobs are still coming in. The list is updated when it ends.
   if (task.running) return named(old?.ids ?? []);
-  // A list lasts until the next daily check, so one made at 7:00 doesn't stand in the way of the one at 8:00.
-  const sameDay = !!old && old.at >= dueTime(now);
+  // A list lasts until the first check of the next day. Checks in between add to it.
+  const sameDay = !!old && old.at >= dayStart(now);
   const ids = sameDay ? [...old.ids] : [];
   const most = sameDay ? SIZE + MORE_LATER : SIZE;
   const fresh = jobs.filter((j) => j.score >= GOOD && j.state === '' && ![j, ...j.repeats].some((r) => r.offered_at || r.opened_at || ids.includes(r.id)) && (j.posted ?? j.first_seen) > now - TOO_OLD);
@@ -71,13 +95,18 @@ export const seenToday = (now = Date.now()) => { for (const id of getSetting('to
 const isOnline = () => lookup('boards-api.greenhouse.io').then(() => true, () => false);
 
 let waitUntil = 0;
-/** Runs the day's check when it's due. Meant to be called every minute. */
+/** Runs a planned check when it's due. Meant to be called every minute. `done` gets the jobs it added to the list, and whether others were there before. */
 export async function tick({ also, done, now = Date.now(), online = isOnline }) {
   if (task.running || now < waitUntil || !isDue(now)) return;
   // A laptop that has just woken up may not have its connection back yet.
   if (!(await online())) return;
   waitUntil = now + 30 * MINUTE;
   await checkAll({ also });
-  if (task.stopped) waitUntil = dueTime(now, 1);
-  else if (!isDue(now)) await done(updateToday());
+  // Someone who stops a check doesn't want it to start again a minute later.
+  if (task.stopped) { waitUntil = moment(now, getDaily().times, { next: true }); return; }
+  if (isDue(now)) return;
+  waitUntil = 0;
+  const old = getSetting('today');
+  const before = old && old.at >= dayStart(now) ? old.ids : [];
+  await done(updateToday().filter((j) => !before.includes(j.id)), before.length > 0);
 }
