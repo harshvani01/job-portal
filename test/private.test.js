@@ -55,6 +55,8 @@ test('keeps jobs whose company or title looks like something else', () => {
   const card = (company, place) => `<a href="https://in.indeed.com/rc/clk?jk=${company.length}bcdef0123">Software Engineer</a><p>${company}</p><p>${place}</p>`;
   const { jobs } = mail('Indeed', 'donotreply@jobalert.indeed.com', 'Application developer: 3 new jobs', card('Texas Instruments', 'Bengaluru, Karnataka') + card('London Stock Exchange Group', 'Hybrid work in Hyderabad, Telangana') + '<a href="https://in.indeed.com/viewjob?jk=ffff000011112222">Backend Engineer</a><p>Boston Scientific - Gurugram, Haryana</p>');
   assert.deepEqual(jobs.map((j) => [j.company, j.location]), [['Texas Instruments', 'Bengaluru, Karnataka'], ['London Stock Exchange Group', 'Hybrid work in Hyderabad, Telangana'], ['Boston Scientific', 'Gurugram, Haryana']]);
+  const newDelhi = mail('Indeed', 'donotreply@jobalert.indeed.com', '1 new job', card('Acme', 'New Delhi, Delhi') + '<p>New</p>').jobs;
+  assert.deepEqual([newDelhi[0].company, newDelhi[0].location], ['Acme', 'New Delhi, Delhi'], '"new" is only a label by itself');
   assert.equal(mail('Cisco Careers', 'careers@cisco.com', 'Your job alert', '<a href="https://click.cisco.com/1">Software Engineer</a><p>Whitefield, Bengaluru</p>').jobs[0].location, 'Whitefield, Bengaluru');
   for (const subject of ['Your application to Software Engineer at Acme', 'Harsh, your application was sent to Acme', 'Application received', 'Thank you for applying to Acme', 'Interview invitation']) assert.equal(mail('Indeed', 'donotreply@indeed.com', subject, card('Acme', 'Pune')).jobs.length, 0, subject);
 });
@@ -114,7 +116,17 @@ test('stored details that cannot be opened are tried again, and never overwritte
   writeFileSync(file, '{"locked":"AAAA"}');
   const again = await import('../src/private.js?restarted-again');
   await again.setPrivate('answers', []);
-  assert.equal(readdirSync(dir).filter((f) => f.startsWith('private.json.old-')).length, 1, 'the file that could not be opened is kept');
+  const kept = () => readdirSync(dir).filter((f) => f.startsWith('private.json.old-')).length;
+  assert.equal(kept(), 1, 'the file that could not be opened is kept');
+  if (ON_WINDOWS) {
+    // Nothing is moved away when the new file can't be written either.
+    writeFileSync(file, '{"locked":"AAAA"}');
+    const broken = await import('../src/private.js?restarted-once-more');
+    const { PATH } = process.env;
+    process.env.PATH = '';
+    try { await assert.rejects(broken.setPrivate('answers', [])); } finally { process.env.PATH = PATH; }
+    assert.deepEqual([readFileSync(file, 'utf8'), kept()], ['{"locked":"AAAA"}', 1]);
+  }
   rmSync(file);
 });
 
@@ -148,17 +160,21 @@ test('finds and hides a name and links in any layout', () => {
     'capitals above, a signature below': `PRIYA SAMPLE\npriya@example.com\nSUMMARY\nBuilds systems.\n${rest}\nDECLARATION\nI declare this is true. (Priya Sample)`,
     'spaced letters': `P R I Y A  S A M P L E\npriya@example.com\nSUMMARY\nPriya builds systems.\n${rest}`,
     'a side column first': `CONTACT\n+91 90000 00000\npriya@example.com\nlinkedin.com/in/priya-sample-9\nSKILLS\nGo\nPRIYA SAMPLE\n${rest}`,
-    'links without https': `Priya Sample | priyasample.dev\nSUMMARY\nWrites on medium.com/@priyasample. LeetCode: priya_s9\n${rest}\nFather's Name: Ram Sample\nAddress: 12 MG Road\nIndiranagar, Bengaluru - 560038`,
+    'links without https': `Priya Sample | priyasample.dev\nSUMMARY\nWrites on medium.com/@priyasample. LeetCode: priya_s9\n${rest}\nFather's Name: Ram Sample\nAddress: 12 MG Road\nIndiranagar, Bengaluru - 560038\nDate of Birth 1 Jan 1995\npriya@example.com|priya.ninja/in/priya9\nPan-India rollout of a payments system`,
   };
   for (const [name, text] of Object.entries(layouts)) {
     const r = splitResume(text, 'Priya Sample');
     const sent = r.blocks.join('\n');
-    assert.doesNotMatch(sent, /priya|sample\b|90000|example\.com|@|MG Road|560038/i, name);
+    assert.doesNotMatch(sent, /priya|sample\b|90000|example\.com|@|MG Road|560038|1995/i, name);
+    if (name === 'links without https') assert.match(sent, /Pan-India rollout/);
     assert.match(sent, /400 clusters/, name);
     for (const b of r.blocks) assert.ok(text.replace(/\n/g, ' ').includes(b.replace(/\[private-(\d+)\]/g, (m, n) => r.secrets[n - 1])), `${name}: everything comes back`);
-    if (name === 'a side column first') assert.deepEqual(r.contact, ['priya@example.com', '+91 90000 00000', 'linkedin.com/in/priya-sample-9']);
+    if (name === 'a side column first') assert.deepEqual(r.contact, ['+91 90000 00000', 'priya@example.com', 'linkedin.com/in/priya-sample-9']);
   }
   assert.equal(guessName(layouts['a title page']), 'Priya Sample');
+  const sent = (lines) => splitResume(`Priya Sample\nSUMMARY\n${lines}`, 'Priya Sample').blocks.slice(1).join('\n');
+  for (const s of ['github.com/coolcoder/kubernetes-operator', 'linkedin.com/in/golang-coolcoder', 'github/coolcoder', 'GitHub - coolcoder', 'coolcoder.cloud', 'coolcoder.ninja/blog', '+91\u201198765\u201143210', '+91–98765–43210']) assert.match(sent(`• Reach me at ${s} for more`), /^• Reach me at \[private-1\] for more$/, s);
+  for (const s of ['• ASP.NET, Node.js/Express, GitHub/GitLab and GitHub Actions', '• Moved the platform.In 2023 cut costs by 40%', '• Address cross-team incidents - fast', '• Passport.js - added single sign-on', '• Pan-India rollout - 4 regions', 'Software Engineer, Example Ltd 01-06-2019 to 31-05-2021', '• Served 99.99 99.999 percentiles']) assert.equal(sent(s), s, 'ordinary words stay');
   assert.equal(guessName('SKILLS\nGo, Python\nSenior Software Engineer\nBengaluru, India'), '', 'asks when unsure');
 });
 
@@ -172,6 +188,21 @@ const answer = (points, more = {}) => ({
   changes: ['Moved Kubernetes up'], gaps: ['Kafka', 'Kubernetes'], ...more,
 });
 
+test('keeps contact details at the top of the new resume, whatever the layout', () => {
+  const contact = (text) => splitResume(text, 'Priya Sample').contact;
+  assert.deepEqual(contact('Priya Sample\nSenior Software Engineer\nCONTACT\nMobile: +91-90000-00000\npriya@example.com\n12 MG Road\nBengaluru, India\nEXPERIENCE\nEngineer, Example Ltd 01-06-2019 to 31-05-2021\nCertificate 1234567890'), ['Mobile: +91-90000-00000', 'priya@example.com', '12 MG Road', 'Bengaluru, India'], 'neither a date nor a certificate is a phone number');
+  assert.deepEqual(contact('Priya Sample\nSUMMARY\nBuilds systems.\nPhone: +91 90000 00000\nSKILLS\nGo\ngithub.com/priyas\ngithub.com/priyas/tool'), ['Phone: +91 90000 00000', 'github.com/priyas'], 'loose lines too');
+});
+
+test('turns markers back however an AI writes them', () => {
+  const parts = { name: '', contact: [], blocks: ['Built tools with [private-1] on private 5G networks.'], skills: [], secrets: ['Priya'] };
+  const said = (text) => checkAnswer({ summary: { text, from: [1] }, sections: [{ title: 'Experience', entries: [] }] }, parts);
+  for (const m of ['[private-1]', '[Private 1]', '(private-1)', '[private\u20111]', 'private-1']) assert.equal(said(`Built tools with ${m} on private 5G networks.`).sections[0].entries[0].text, 'Built tools with Priya on private 5G networks.', m);
+  const invented = said('Built tools with [private-9].');
+  assert.equal(invented.sections[0].entries[0].text, 'Built tools with Priya on private 5G networks.', 'one that does not exist is an invention');
+  assert.doesNotMatch(JSON.stringify(said(`${'Built tools. '.repeat(37)}Built them with [private-1].`)), /priv/, 'one cut in half by the length limit is removed');
+});
+
 test('nothing an AI invents reaches the resume', () => {
   const parts = { ...splitResume(RESUME), skills: ['Oracle Cloud'] };
   const from = [at('operators')];
@@ -181,6 +212,10 @@ test('nothing an AI invents reaches the resume', () => {
   assert.match(all, /manage 400 clusters/, 'the original wording is used instead');
   assert.equal(r.fixed.length, 3);
   assert.deepEqual([r.gaps, r.left], [['Kafka'], []], 'a skill the resume has is not a gap');
+  // This resume has two private markers, so an invented "2" must not be taken for one of them.
+  assert.ok(parts.secrets.length >= 2 && checkAnswer(answer([{ text: 'Led 2 teams that built Kubernetes operators in Go.', from }]), parts).fixed.some((f) => f.added.includes('2')));
+  const degree = { ...parts, blocks: [...parts.blocks, '[private-1]'], secrets: ['B.Tech, Some University, Chennai 600036, 2016 – 2020', ...parts.secrets.slice(1)] };
+  assert.match(checkAnswer(answer([]), degree).left.join(), /B\.Tech/, 'also when the missing line had been hidden');
   const headings = answer([{ text: 'Built Kubernetes operators in Go.', from }]);
   headings.sections[0].entries = [{ heading: 'Machine Learning', text: 'Go', from: [4] }, { heading: 'Cloud (AWS, Terraform)', dates: '10 years', text: 'Kubernetes', from: [4] }, { heading: 'Developer Tools', text: 'Prometheus', from: [4] }];
   headings.sections.push({ title: '12 Years of AWS', entries: [{ heading: '', text: 'Cut response time by 40%.', from: [at('40%')] }] });

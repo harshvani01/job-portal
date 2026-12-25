@@ -10,13 +10,14 @@ const BULLET = /^[-•*▪◦‣·–]\s*/;
 
 // ---------- Keeping private details on this computer ----------
 const TITLE_PAGE = /^(?:curriculum vitae|r[eé]sum[eé]|cv|bio-?data)$/i;
-const NOT_A_NAME = /\b(?:engineer|developer|manager|architect|analyst|consultant|scientist|designer|administrator|lead|senior|junior|software|stack|contact|details|address|phone|mobile|email|page)\b/i;
+const ROLE = /\b(?:engineer|developer|manager|architect|analyst|consultant|scientist|designer|administrator|lead|intern)\b/i;
+const NOT_A_NAME = /\b(?:senior|junior|software|stack|contact|details|address|phone|mobile|email|page)\b/i;
 const upToDetails = (line) => line.replace(/^name ?[:–-] ?/i, '').split(/\s*[|•·,]\s*|\s{2,}|\s+(?=\S+@|\+?\d|https?:|www\.)/)[0].trim();
 /** The person's name, if a line near the top is two to four capitalised words and nothing else. Otherwise empty. */
 export function guessName(text) {
   for (const line of String(text).split('\n').map((l) => l.trim()).filter(Boolean).slice(0, 8)) {
     const s = upToDetails(line);
-    if (/^\p{Lu}[\p{L}.'’-]*(?:\s+\p{Lu}[\p{L}.'’-]*){1,3}$/u.test(s) && !TITLE_PAGE.test(s) && !NOT_A_NAME.test(s) && !HEADING.test(s) && !findSkills(s).length && !placesIn(s).length) return s;
+    if (/^\p{Lu}[\p{L}.'’-]*(?:\s+\p{Lu}[\p{L}.'’-]*){1,3}$/u.test(s) && !TITLE_PAGE.test(s) && !ROLE.test(s) && !NOT_A_NAME.test(s) && !HEADING.test(s) && !findSkills(s).length && !placesIn(s).length) return s;
   }
   return '';
 }
@@ -29,22 +30,28 @@ const fullName = (name) => (lettersOf(name).length > 5 ? spelled(name) : alone(s
 export const hasName = (text, name) => lettersOf(name).length > 1 && new RegExp(fullName(name), 'iu').test(text);
 
 const WAYS_TO_REACH = new RegExp([
-  /\S+@\S+\.\w+/, /https?:\/\/[^\s,;)]*[^\s,;).]/, /www\.[^\s,;)]*[^\s,;).]/,
-  /(?<![\w@.-])(?<site>(?:[\w-]+\.)+(?:com|dev|io|net|org|co|ai|app|tech|page|site|xyz|info|blog|bio|link|sh|gg|edu|in|me|so|us|uk)(?![\w-])(?:\/[^\s,;)]*[^\s,;).])?)/,
-  /\b(?:linkedin|github|gitlab|twitter|leetcode|hackerrank|codeforces|codechef|kaggle|skype|telegram|stack ?overflow) ?: ?[\w./@-]*\w/, /(?<![\w.])@[\w.-]{2,}\w/,
-  /(?<phone>\+?\d[\d\s().–-]{8,}\d)/,
-].map((r) => r.source).join('|'), 'gi');
+  /[^\s@|,;:<>()]+@[\w-]+(?:\.[\w-]+)+/, /https?:\/\/[^\s,;)]*[^\s,;).]/, /www\.[^\s,;)]*[^\s,;).]/,
+  // Written without https, such as "priya.dev", or with any ending when a path follows. "Node.js/Express" isn't one.
+  /(?<![\w@.-])(?<site>(?:[\w-]+\.)+(?:(?:com|dev|io|net|org|co|ai|app|tech|page|site|xyz|info|blog|bio|link|cloud|online|codes|studio|live|pro|sh|gg|cc|ly|edu|in|me|so|us|uk|eu|de|fr|ca|au)(?![\w-])|(?!(?:js|ts|net|py)\/)[a-z]{2,10}(?=\/\w))(?:\/[^\s,;)]*[^\s,;).])?)/,
+  // Usernames, such as "GitHub: priya", "github/priya" and "@priya". "GitHub/GitLab" and "GitHub Actions" are tools.
+  /\b(?:linkedin|github|gitlab|twitter|leetcode|hackerrank|codeforces|codechef|kaggle|skype|telegram|stack ?overflow) ?[:/\p{Pd}] ?(?!(?:git|bitbucket|actions|jira|jenkins|azure|copilot|pages)[a-z]*\b)(?=[\w./@-]*[a-z])[\w./@-]*\w/, /(?<![\w.])@[\w.-]{2,}\w/,
+  /(?<phone>\+?\d[\d\s().\p{Pd}]{8,}\d)/,
+].map((r) => r.source).join('|'), 'giu');
 /** Changes each email address, link, username and phone number in a text. */
 const changeContacts = (s, change) => s.replace(WAYS_TO_REACH, (found, ...more) => {
   const { site, phone } = more.at(-1);
-  // "ASP.NET" is a skill, "platform.In 2023" is two sentences without a space, and "2019 – 2023" isn't a phone number.
-  const harmless = (site && (findSkills(site).length || /\.(?:NET|[A-Z][a-z]+)$/.test(site))) || (phone && SPAN.test(phone));
+  // "ASP.NET" is a skill, "platform.In 2023" is two sentences without a space, and dates have too few digits for a phone number.
+  const harmless = (site && /^[^/]*\.(?:NET|[A-Z][a-z]+)$/.test(site)) || (phone && ((phone[0] !== '+' && phone.match(/\d/g).length < 10) || SPAN.test(phone)));
   return harmless ? found : change(found);
 });
 const hasContact = (s) => { let found = false; changeContacts(s, () => { found = true; return ''; }); return found; };
+/** Whether a line holds contact details and nothing else, apart from a label such as "Phone:". */
+const onlyContact = (s) => hasContact(s) && !/[\p{L}\d]/u.test(changeContacts(s, () => ' ').replace(/\b(?:tele)?(?:phone|mobile|mob|cell|tel|e-?mail|linkedin|github|contact|no)\b/gi, ' '));
 // What belongs at the top of a resume: an email address, a phone number, and profile pages.
-const AT_THE_TOP = [/^\S+@\S+\.\w+$/, /^\+?\d[\d\s().–-]+$/, /linkedin\.com\/in\//i, /github\.com\/[\w-]+\/?$/i];
-const PERSONAL = /^(?:date of birth|d\.?o\.?b\b|birth ?da(?:te|y)|father|mother|spouse|husband|wife|marital status|gender|sex|religion|caste|nationality|passport|aadhaa?r|pan\b|(?:(?:permanent|current|present|postal|home|residential) )?address\b)[^:–-]{0,20}[:–-]/i;
+const AT_THE_TOP = [/@[\w-]+\./, /\d(?:[\s().\p{Pd}]*\d){9,}/u, /linkedin/i, /^(?:github ?[:/\p{Pd}] ?)?(?:https?:\/\/)?(?:www\.)?github\.com\/[\w-]+\/?$|^github ?[:/\p{Pd}] ?[\w-]+$/iu];
+const STREET = /\b(?:flat|apartment|apt|house|plot|door|floor|road|rd|street|st|lane|nagar|colony|cross|layout|sector|block|phase|avenue|residency|enclave|society)\b/i;
+// A line that starts with one of these is private as a whole. The second group needs a colon or a dash after it, because "Address outages..." and "Pan-India" are ordinary words.
+const PERSONAL = /^(?:(?:date of birth|d\.?o\.?b\b|birth ?da(?:te|y)|(?:father|mother|spouse|husband|wife)(?:['’]?s)? name|marital status|(?:passport|aadhaa?r|pan)(?: card)? (?:no|number)|(?:permanent|current|present|postal|home|residential) address)\b|(?:father|mother|spouse|husband|wife|gender|sex|religion|caste|nationality|passport|aadhaa?r|pan(?: card)?|address)(?: ?:| ?[–-]\s))/i;
 // Ends in a postcode, such as "Bengaluru - 560038" or "Austin, TX 78701".
 const isAddress = (l) => l.length < 120 && placesIn(l).length > 0 && /(?<![\d,.])(?:[1-9]\d{2} ?\d{3}|[A-Z]{2} \d{5}(?:-\d{4})?)[\s,.]*(?:india|usa?)?[\s.)]*$/i.test(l);
 
@@ -59,11 +66,23 @@ export function splitResume(text, name = guessName(text)) {
   const rest = lines.slice(top.length);
   const startsWithName = name && new RegExp(`^${spelled(name)}(?![\\p{L}\\p{N}])[\\s|•·,]*`, 'iu');
   const contact = [];
+  const addContact = (l) => contact.push(...l.split(/\s*[|•·]\s*/).filter((c) => c && !/^(?:phone|mobile|e-?mail|address|location|linkedin|github|website) ?:?$/i.test(c)));
   const body = [];
   for (const line of top) {
     const l = name ? line.replace(startsWithName, '') : line;
     if (!l || TITLE_PAGE.test(l)) continue;
-    if (hasContact(l) || (placesIn(l).length && l.length < 80)) contact.push(...l.split(/\s*[|•·]\s*/).filter(Boolean)); else body.push(l);
+    if (hasContact(l) || (l.length < 80 && (placesIn(l).length || (/\d/.test(l) && STREET.test(l) && !ROLE.test(l))))) addContact(l); else body.push(l);
+  }
+  // Some layouts put these in a side column, which can come anywhere in the text: under a heading of its own, or loose.
+  const under = rest.findIndex((l) => /^contact/i.test(l) && HEADING.test(l));
+  if (under >= 0) {
+    let end = under + 1;
+    while (end < rest.length && end - under <= 8 && rest[end].length < 80 && ![HEADING, BULLET, ROLE].some((r) => r.test(rest[end])) && !(name && startsWithName.test(rest[end]))) end++;
+    rest.splice(under, end - under).slice(1).forEach(addContact);
+  }
+  for (const kind of AT_THE_TOP) {
+    const at = contact.some((c) => kind.test(c)) ? -1 : rest.findIndex((l) => kind.test(l) && onlyContact(l));
+    if (at >= 0) rest.splice(at, 1).forEach(addContact);
   }
   // A PDF breaks long points over several lines, so those are joined again.
   const blocks = [];
@@ -82,10 +101,7 @@ export function splitResume(text, name = guessName(text)) {
     // Names are looked for only between the markers, so nothing is hidden twice.
     return changeContacts(s, mark).split(/(\[private-\d+\])/).map((p, i) => (i % 2 || !names ? p : p.replace(names, mark))).join('');
   };
-  const hidden = blocks.map(hide);
-  // Some layouts put these in a side column, which can come anywhere in the text.
-  for (const kind of AT_THE_TOP) if (!contact.some((c) => kind.test(c))) contact.push(...secrets.filter((s) => kind.test(s)).slice(0, 1));
-  return { name, contact, blocks: hidden, secrets };
+  return { name, contact, blocks: blocks.map(hide), secrets };
 }
 
 const INSTRUCTIONS = `You adapt resumes. You rewrite a person's resume so it fits one job ad better, using only what the resume already says.
@@ -128,6 +144,10 @@ const wordsOf = (s) => (s.match(/[\p{L}\d+#]+/gu) ?? []).map(plainWord);
 const numbersOf = (s) => (s.match(/\d+(?:[.,]\d+)*/g) ?? []).map((n) => n.replace(/,/g, '').replace(/\.0+$/, ''));
 const COMMON = new Set('at and the for of in on with to a an present current now'.split(' '));
 
+const MARKER = /\[private-(\d+)\]/g;
+// An AI may write one a little differently, such as "[Private 1]" or "(private‑1)".
+const LOOSE_MARKER = /[[({<]\s*private[\s_\p{Pd}]*(\d+)\s*[\])}>]|\bprivate\p{Pd}(\d+)\b/giu;
+
 /**
  * Returns a test that lists anything in a text that the resume and confirmed skills don't contain. `look` says how closely:
  * 'claims' for numbers and skills, 'names' to add words that look like names, 'words' to add every word.
@@ -135,12 +155,16 @@ const COMMON = new Set('at and the for of in on with to a an present current now
 function factCheck(source, skills) {
   const held = skillSet([...findSkills(source), ...skills]);
   const words = new Set([source, ...held].flatMap(wordsOf));
-  const numbers = new Set(numbersOf(source));
-  return (text, look = 'names') => {
+  const markers = new Set(source.match(MARKER));
+  const numbers = new Set(numbersOf(source.replace(MARKER, ' ')));
+  return (written, look = 'names') => {
+    // The number in a marker isn't a fact, and a marker the resume doesn't have is an invention.
+    const text = written.replace(MARKER, (m) => (markers.has(m) ? ' ' : m));
     // In running text only names stand out: capitals after the first word, and anything with two or more capitals.
     const names = look === 'claims' ? [] : look === 'words' ? text.match(/[\p{L}\d+#]{3,}/gu) ?? [] : [...text.matchAll(/(?<=[\p{L}\d,;:)/&]\s|[(/])\p{Lu}[\p{L}\d+#]+|(?<![\p{L}\d])(?=[\p{L}\d]*\p{Lu}[\p{L}\d]*\p{Lu})[\p{L}\d]+/gu)].map((m) => m[0]);
     return [...new Set([
-      ...numbersOf(text).filter((n) => !numbers.has(n)),
+      ...(text.match(MARKER) ?? []),
+      ...numbersOf(text.replace(MARKER, ' ')).filter((n) => !numbers.has(n)),
       ...findSkills(text).filter((s) => !held.has(s.toLowerCase())),
       ...names.filter((n) => !/^\d+$/.test(n) && !COMMON.has(n.toLowerCase()) && !words.has(plainWord(n))),
     ])];
@@ -151,7 +175,11 @@ function factCheck(source, skills) {
 export function checkAnswer(answer, { name, contact, blocks, skills, secrets = [] }) {
   const source = blocks.join('\n');
   const isNew = factCheck(source, skills);
-  const text = (v, max = 500) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').replace(BULLET, '').trim().slice(0, max) : '');
+  const text = (v, max = 500) => {
+    const s = typeof v === 'string' ? v.replace(LOOSE_MARKER, (m, a, b) => `[private-${a ?? b}]`).replace(/\s+/g, ' ').replace(BULLET, '').trim() : '';
+    // A marker cut in half couldn't be turned back.
+    return s.length > max ? s.slice(0, max).replace(/\[[^\]]{0,12}$/, '').trim() : s;
+  };
   const list = (v) => (Array.isArray(v) ? v : []);
   const original = (from) => list(from).map((n) => blocks[Number(n) - 1]).filter((b) => b && !HEADING.test(b)).map((b) => b.replace(BULLET, '')).join(' ').trim();
   const fixed = [];
@@ -189,14 +217,14 @@ export function checkAnswer(answer, { name, contact, blocks, skills, secrets = [
   }).filter((s) => s.title && s.entries.length && !/^(?:\w+ )?summary$/i.test(s.title));
   const summary = point(answer.summary ?? {});
   if (summary) sections.unshift({ title: 'Summary', entries: [{ heading: '', dates: '', text: summary, points: [] }] });
-  // A job or degree that went missing would look like a gap to an employer.
-  const written = sections.flatMap((s) => s.entries).map((e) => numbersOf(`${e.heading} ${e.dates} ${e.text}`));
-  const left = blocks.filter((b) => SPAN.test(b) && !BULLET.test(b)).filter((b) => { const years = b.match(/\b(?:19|20)\d{2}\b/g); return !written.some((w) => years.every((y) => w.includes(y))); });
   const held = skillSet([...findSkills(source), ...skills]);
   const gaps = list(answer.gaps).map((g) => text(g, 120)).filter((g) => { const named = findSkills(g); return g && !(named.length && named.every((s) => held.has(s.toLowerCase()))); }).slice(0, 10);
-  const reveal = (v) => JSON.parse(JSON.stringify(v).replace(/\[private-(\d+)\]/g, (m, n) => (secrets[n - 1] ? JSON.stringify(secrets[n - 1]).slice(1, -1) : m)));
-  const made = reveal({ name, contact, sections, changes: list(answer.changes).map((c) => text(c, 240)).filter(Boolean).slice(0, 6), gaps, fixed, left });
-  return { ...made, fixed: made.fixed.filter((f) => f.said !== f.now) };
+  const reveal = (v) => JSON.parse(JSON.stringify(v).replace(MARKER, (m, n) => (secrets[n - 1] ? JSON.stringify(secrets[n - 1]).slice(1, -1) : m)));
+  const made = reveal({ name, contact, sections, changes: list(answer.changes).map((c) => text(c, 240)).filter(Boolean).slice(0, 6), gaps, fixed });
+  // A job or degree that went missing would look like a gap to an employer.
+  const written = made.sections.flatMap((s) => s.entries).map((e) => numbersOf(`${e.heading} ${e.dates} ${e.text}`));
+  const left = reveal(blocks).filter((b) => SPAN.test(b) && !BULLET.test(b)).filter((b) => { const years = b.match(/\b(?:19|20)\d{2}\b/g); return !written.some((w) => years.every((y) => w.includes(y))); });
+  return { ...made, left, fixed: made.fixed.filter((f) => f.said !== f.now) };
 }
 
 /** What an AI would get for one job, and the parts of the resume behind it. `person` is the name to leave out. */

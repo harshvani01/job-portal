@@ -10,7 +10,7 @@ const PROJECT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 function powershell(script, input) {
   return new Promise((resolve, reject) => {
     const child = execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `$ErrorActionPreference = 'Stop'; $in = [Convert]::FromBase64String([Console]::In.ReadToEnd())\n${script}`],
-      { windowsHide: true, maxBuffer: 100_000_000, timeout: 60_000 }, (e, out) => (e ? reject(new Error('Windows refused the request')) : resolve(out.trim())));
+      { windowsHide: true, maxBuffer: 100_000_000, timeout: 60_000 }, (e, out) => (e ? reject(Object.assign(new Error(e.killed ? 'Windows took too long to answer. Try again in a minute.' : 'Windows refused the request'), { busy: !!e.killed })) : resolve(out.trim())));
     child.stdin.on('error', () => {});
     child.stdin.end(Buffer.from(input).toString('base64'));
   });

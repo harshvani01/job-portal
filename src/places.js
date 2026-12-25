@@ -1,5 +1,5 @@
 const COUNTRIES = {
-  India: { iso2: 'in', iso3: 'IND', regions: ['apac', 'asia', 'asia pacific', 'south asia', 'apj'], places: 'bengaluru hyderabad pune chennai mumbai gurugram noida delhi kolkata ahmedabad kochi thiruvananthapuram coimbatore jaipur indore chandigarh mohali nagpur visakhapatnam mysuru bhubaneswar vadodara goa karnataka telangana maharashtra haryana gujarat kerala tamil_nadu uttar_pradesh west_bengal' },
+  India: { iso2: 'in', iso3: 'IND', regions: ['apac', 'asia', 'asia pacific', 'south asia', 'apj'], places: 'bengaluru hyderabad pune chennai mumbai gurugram noida delhi kolkata ahmedabad kochi thiruvananthapuram coimbatore jaipur indore chandigarh mohali nagpur visakhapatnam mysuru bhubaneswar vadodara goa lucknow kanpur bhopal surat gandhinagar patna ranchi guwahati dehradun vijayawada mangaluru nashik warangal faridabad ghaziabad thane madurai tiruchirappalli udaipur jodhpur rajkot ludhiana jamshedpur raipur hubballi puducherry secunderabad karnataka telangana maharashtra haryana gujarat kerala tamil_nadu uttar_pradesh west_bengal andhra_pradesh madhya_pradesh rajasthan punjab odisha bihar jharkhand assam uttarakhand chhattisgarh himachal_pradesh' },
   'United States': { iso2: 'us', iso3: 'USA', regions: ['americas', 'north america', 'amer'], places: 'new_york san_francisco seattle austin boston chicago denver atlanta california texas washington los_angeles san_jose mountain_view palo_alto sunnyvale santa_clara redmond' },
   'United Kingdom': { iso2: 'gb', iso3: 'GBR', regions: ['emea', 'europe'], places: 'london manchester edinburgh cambridge bristol belfast england scotland' },
   Canada: { iso2: 'ca', iso3: 'CAN', regions: ['americas', 'north america', 'amer'], places: 'toronto vancouver montreal ottawa calgary waterloo ontario british_columbia quebec' },
@@ -19,7 +19,7 @@ for (const c of Object.values(COUNTRIES)) c.places = c.places.split(' ').map((p)
 const ALIASES = [
   [/\bbangalore\b/g, 'bengaluru'], [/\bgurgaon\b/g, 'gurugram'], [/\bbombay\b/g, 'mumbai'], [/\bmadras\b/g, 'chennai'],
   [/\bcalcutta\b/g, 'kolkata'], [/\bcochin\b/g, 'kochi'], [/\btrivandrum\b/g, 'thiruvananthapuram'], [/\bmysore\b/g, 'mysuru'],
-  [/\bvizag\b/g, 'visakhapatnam'], [/\bnew delhi\b|\bdelhi[ /-]?ncr\b|\bncr\b/g, 'delhi'], [/\bnyc\b/g, 'new york'],
+  [/\bvizag\b/g, 'visakhapatnam'], [/\bmangalore\b/g, 'mangaluru'], [/\bhubli\b/g, 'hubballi'], [/\btrichy\b/g, 'tiruchirappalli'], [/\bpondicherry\b/g, 'puducherry'], [/\bnew delhi\b|\bdelhi[ /-]?ncr\b|\bncr\b/g, 'delhi'], [/\bnyc\b/g, 'new york'],
   [/\bu\.s\.a?\.?|\bus\b/g, 'united states'], [/\bu\.k\.|\buk\b/g, 'united kingdom'], [/\buae\b/g, 'united arab emirates'],
 ];
 const ISO3 = new Map(Object.entries(COUNTRIES).map(([name, c]) => [c.iso3, name]));
@@ -61,14 +61,27 @@ export function placesIn(text) {
 }
 
 const ALL_PLACES = new RegExp(`\\b(?:${Object.entries(COUNTRIES).flatMap(([name, c]) => [name.toLowerCase(), ...c.places]).sort((a, b) => b.length - a.length).join('|')})\\b`, 'g');
-const BESIDE_A_PLACE = /\b(?:greater|area|region|metropolitan|urban|rural|city|district|state|north|south|east|west|central|all areas|remote|hybrid|on-?site|office|work|from|home|anywhere|worldwide|in|within|based|multiple|various|locations?|and|or|more|others?)\b|[^a-z]+/g;
+const BESIDE_A_PLACE = /\b(?:greater|area|region|metropolitan|urban|rural|city|cities|offices?|sites?|district|state|north|south|east|west|central|all areas|remote|hybrid|on-?site|office|work|from|home|anywhere|worldwide|in|within|based|multiple|various|locations?|and|or|more|others?)\b|[^a-z]+/g;
 /** Whether a text is only a place, such as "Bengaluru, Karnataka", and not a name that has one in it, such as "Texas Instruments". */
 export function isPlace(text) {
   const t = normPlace(text).replace(/\([^)]*\)/g, ' ');
   return (t.search(ALL_PLACES) >= 0 || /\b(?:remote|hybrid|anywhere|worldwide|work from home)\b/.test(t)) && !t.split(/[,;/|]/)[0].replace(ALL_PLACES, ' ').replace(BESIDE_A_PLACE, '');
 }
 
-const STATES = new Set('karnataka telangana maharashtra haryana gujarat kerala tamil_nadu uttar_pradesh west_bengal california texas washington england scotland ontario british_columbia quebec'.split(' ').map((s) => s.replaceAll('_', ' ')));
+const STATES = new Set('karnataka telangana maharashtra haryana gujarat kerala tamil_nadu uttar_pradesh west_bengal andhra_pradesh madhya_pradesh rajasthan punjab odisha bihar jharkhand assam uttarakhand chhattisgarh himachal_pradesh california texas washington england scotland ontario british_columbia quebec'.split(' ').map((s) => s.replaceAll('_', ' ')));
+
+/** The towns a location names, as written when the app doesn't know them, and its countries. */
+function whereabouts(location) {
+  const known = placesIn(location);
+  const unknown = normPlace(location).split(/[,;/|()]| - /).map((part) => part.replace(ALL_PLACES, ' ').replace(BESIDE_A_PLACE, ' ').trim()).filter((part) => part.length > 2);
+  return { towns: [...known.filter((p) => p.place !== p.country).map((p) => p.place.toLowerCase()).filter((t) => !STATES.has(t)), ...unknown], countries: known.map((p) => p.country) };
+}
+/** Whether two locations can be the same place. One that names no town, such as "India", can be anywhere in that country. */
+export function canBeSamePlace(a, b) {
+  const [x, y] = [a, b].map(whereabouts);
+  if (x.towns.length && y.towns.length) return x.towns.some((t) => y.towns.includes(t));
+  return !x.countries.length || !y.countries.length || x.countries.some((c) => y.countries.includes(c));
+}
 
 /** Cities to offer as filters for a job, plus "Remote". */
 export function placeTags(location, countryName) {

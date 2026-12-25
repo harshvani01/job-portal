@@ -71,7 +71,7 @@ Everything is in the `data` folder. Delete it to start over.
 
 Your resume's text, form answers, AI key and mail password are in `data/private.json`. On Windows it is encrypted, so only your Windows account on this computer can open it. On other systems, and in a container, it isn't encrypted, but only its owner can read it.
 
-To move to another computer, copy the project without `node_modules`, then run `npm install` there. You'll have to enter the encrypted details again.
+To move to another computer, copy the project without `node_modules`, then run `npm install` there. You'll have to enter the encrypted details again. The app keeps a file it can't open beside the new one, as `data/private.json.old-...`.
 
 ## Where jobs come from
 

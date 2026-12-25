@@ -21,7 +21,8 @@ const BUTTON = /^(?:view|see|apply|save|show|browse|explore|search|manage|edit|u
 /** Whether a link's words are one job's title, rather than a button or a link to a search. */
 const isTitle = (s) => s.length > 5 && s.length <= 140 && KIND.test(s) && !BUTTON.test(s) && !/\bjobs\b|\bopenings\b|https?:/i.test(s);
 
-const NOISE = /^(?:apply|view|see|save|easily apply|easy apply|quick apply|new|hot|urgent|actively|promoted|sponsored|responsive|early applicant|be an early|posted|req(?:uisition)?\b|job id|full[- ]?time|part[- ]?time|permanent|contract)\b|^[^\p{L}]*$|\breviews?\b|₹|[$€£]\s?\d|\b(?:lpa|lacs?|lakhs?)\b|\bper (?:year|month|hour|annum)\b|not disclosed|\bago\b|^(?:today|yesterday|just posted)$/iu;
+// "New" and "Responsive employer" are labels, but New Delhi is a place and Responsive a company.
+const NOISE = /^(?:apply|view|see|save|easily apply|easy apply|quick apply|urgent(?:ly)?|actively|promoted|sponsored|early applicant|be an early|posted|req(?:uisition)?\b|job id|full[- ]?time|part[- ]?time|permanent|contract)\b|^(?:new|hot|responsive)(?: jobs?| employer)?$|^[^\p{L}]*$|\breviews?\b|₹|[$€£]\s?\d|\b(?:lpa|lacs?|lakhs?)\b|\bper (?:year|month|hour|annum)\b|not disclosed|\bago\b|^(?:today|yesterday|just posted)$/iu;
 const YEARS = /(?<!\d)(\d{1,2})\s*(?:-|–|to)\s*\d{1,2}\s*(?:yrs?|years?)\b|(?<!\d)(\d{1,2})\s*\+\s*(?:yrs?|years?)\b/i;
 
 /** The company, place and years written around a job's title. `company` is given when it's already known. */

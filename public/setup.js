@@ -17,7 +17,7 @@ const kept = () => (setup.encrypted ? 'encrypted on this computer, for your Wind
 // ---------- Settings ----------
 export function settingsView() {
   return [
-    setup?.unreadable && h('p', { class: 'warn' }, "Your saved key, mailbox, resume and answers can't be opened. If this computer is just busy, reload this page in a minute. If they come from another Windows account or computer, enter them again."),
+    setup?.unreadable && h('p', { class: 'warn' }, "Your saved key, mailbox, resume and answers can't be opened. If this computer is just busy, reload this page in a minute. If they come from another Windows account or computer, enter them again. The old file is then kept beside the new one, as data\\private.json.old-...."),
     section((redraw) => {
       const { daily } = setup;
       const save = (more) => act(async () => { await change('PUT', 'daily', { ...daily, ...more }); toast('Saved.'); redraw(); })();

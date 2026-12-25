@@ -46,8 +46,14 @@ export function resumePanel(j) {
   const box = h('div', { class: 'stack' });
   // Kept while the panel is redrawn, so what was typed isn't lost.
   let name = null;
-  const nameBox = () => (name ??= h('input', { type: 'text', id: 'person', autocomplete: 'off', value: setup.resume.person }));
   const person = () => name?.value.trim() || setup.resume.person;
+  /** The name to leave out: a box until it has been used once, then a line with a way to change it. */
+  const whoIsLeftOut = () => {
+    if (!setup.ai.connected || !setup.resume) return null;
+    if (setup.resume.confirmed && !name) return h('p', { class: 'soft' }, `The AI doesn't get your name (${setup.resume.person}), email, phone number or links. `, h('button', { class: 'quiet', onclick: () => { setup.resume.confirmed = false; current.draw(); } }, 'Change the name'));
+    name ??= h('input', { type: 'text', id: 'person', autocomplete: 'off', value: setup.resume.person });
+    return h('div', { class: 'field' }, h('label', { for: 'person' }, 'Your full name, as your resume writes it'), name, h('p', { class: 'soft' }, "The AI doesn't get your name, email, phone number or links. The app puts them back afterwards."));
+  };
   const draw = () => {
     const r = made.get(j.id);
     const make = (label, style) => h('button', { class: style, onclick: act(async () => {
@@ -58,6 +64,7 @@ export function resumePanel(j) {
       try {
         made.set(j.id, await api('POST', `resumes/${encodeURIComponent(j.id)}`, { person: person() }));
         Object.assign(setup.resume, { person: person(), confirmed: true });
+        name = null;
         toast(`The resume for ${j.title} is ready.`);
       } catch (e) { made.set(j.id, r ?? null); toast(e.message); }
       // Someone may have moved on to another job, or left and come back, while this one was being made.
@@ -65,11 +72,11 @@ export function resumePanel(j) {
     }) }, label);
     fill(box, h('h3', {}, 'Applying'),
       r === 'working' ? h('p', { class: 'soft', role: 'status' }, 'Adapting your resume to this ad. This can take a minute or two.')
-        : r ? result(j, r, make('Make it again', 'quiet'))
+        : r ? [result(j, r, make('Make it again', 'quiet')), whoIsLeftOut()]
           : !setup ? h('p', { class: 'soft' }, 'Loading...')
             : j.partial || j.via === 'email' || j.via === 'linkedin' ? h('p', { class: 'soft' }, "The app doesn't have this ad's text, so it can't adapt your resume to it.")
               : [h('p', { class: 'soft' }, "An AI can adapt your resume to this ad, using only what's already in it."),
-                setup.ai.connected && setup.resume && !setup.resume.confirmed && h('div', { class: 'field' }, h('label', { for: 'person' }, 'Your full name, as your resume writes it'), nameBox(), h('p', { class: 'soft' }, "The AI doesn't get your name, email, phone number or links. The app puts them back afterwards.")),
+                whoIsLeftOut(),
                 h('div', {}, make('Make a resume for this job')),
                 setup.ai.connected && setup.resume && whatIsSent(j, person)],
       setup && answersToCopy());

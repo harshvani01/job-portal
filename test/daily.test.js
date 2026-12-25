@@ -142,14 +142,38 @@ test('a job in both an alert email and a careers page is listed once, with what 
   assert.equal(importJobs([alert('333333', 'Bengaluru')]).matched, 1);
 });
 
+test('an alert is not joined to a job it may not be about', async () => {
+  const alert = (id, location) => ({ id, title: 'Senior Software Engineer', company: 'Acme', location, url: `https://www.linkedin.com/jobs/view/${id}` });
+  const left = () => db.all("SELECT id, state FROM jobs WHERE via = 'linkedin' ORDER BY id").map((j) => [j.id, j.state]);
+  db.setSetting('profile', { ...db.getSetting('profile'), locations: ['India', 'Singapore'] });
+  await addMany('https://boards.greenhouse.io/acme');
+  importJobs([alert('111111', 'Singapore'), alert('222222', 'Shillong, Meghalaya, India')]);
+  acmeLists([1, 'Bengaluru']);
+  await checkAll();
+  assert.deepEqual(left(), [['linkedin:111111', ''], ['linkedin:222222', '']], 'other towns, known to the app or not, are other jobs');
+  assert.equal(importJobs([alert('333333', 'Singapore')]).matched, 0, 'also when the posting came first');
+
+  db.run('DELETE FROM jobs');
+  importJobs([alert('444444', 'Pune, India'), alert('555555', 'Chennai, India')]);
+  db.run("UPDATE jobs SET state = 'applied', state_at = 5 WHERE id = 'linkedin:444444'");
+  acmeLists([1, 'Pune'], [2, 'Pune'], [3, 'Chennai'], [4, 'Chennai']);
+  await checkAll();
+  assert.deepEqual(left(), [['linkedin:444444', 'applied']], 'with two that fit, one you applied to is kept, and one you never touched is dropped');
+  assert.ok(db.all("SELECT state FROM jobs WHERE via = 'careers'").every((j) => j.state === ''));
+});
+
 test('an ad you hid stays hidden when it closes and is posted again', async () => {
   await addMany('https://boards.greenhouse.io/acme');
   acmeLists([1, 'Bengaluru']);
   await checkAll();
-  db.run("UPDATE jobs SET state = 'hidden'");
+  db.run("UPDATE jobs SET state = 'hidden', state_at = ?", Date.now());
   acmeLists([2, 'Bengaluru']);
   await checkAll();
   assert.deepEqual(db.all('SELECT open, state FROM jobs ORDER BY id').map((j) => [j.open, j.state]), [[0, 'hidden'], [1, 'hidden']]);
+  db.run("UPDATE jobs SET state = '', state_at = ? WHERE open = 1", Date.now() + 1000);
+  acmeLists([3, 'Bengaluru']);
+  await checkAll();
+  assert.equal(db.one('SELECT state FROM jobs WHERE open = 1').state, '', 'unless you brought it back since');
 });
 
 test('the page is told at once that a check has started', async () => {
