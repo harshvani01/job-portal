@@ -1,4 +1,4 @@
-import { crc32, deflateRawSync } from 'node:zlib';
+import { zip } from '../src/docx.js';
 
 /** A small one-page PDF with one text line per entry. */
 export function makePdf(lines) {
@@ -21,27 +21,7 @@ export function makePdf(lines) {
 /** A minimal Word file with one paragraph per entry. */
 export function makeDocx(lines) {
   const xml = `<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${lines.map((l) => `<w:p><w:r><w:t>${l.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</w:t></w:r></w:p>`).join('')}</w:body></w:document>`;
-  const files = [['[Content_Types].xml', '<Types/>'], ['word/document.xml', xml]];
-  const parts = [];
-  const central = [];
-  let at = 0;
-  for (const [name, text] of files) {
-    const raw = Buffer.from(text, 'utf8');
-    const data = deflateRawSync(raw);
-    const head = Buffer.alloc(30);
-    head.writeUInt32LE(0x04034b50, 0); head.writeUInt16LE(20, 4); head.writeUInt16LE(8, 8); head.writeUInt32LE(crc32(raw), 14);
-    head.writeUInt32LE(data.length, 18); head.writeUInt32LE(raw.length, 22); head.writeUInt16LE(name.length, 26);
-    const entry = Buffer.alloc(46);
-    entry.writeUInt32LE(0x02014b50, 0); entry.writeUInt16LE(20, 6); entry.writeUInt16LE(8, 10); entry.writeUInt32LE(crc32(raw), 16);
-    entry.writeUInt32LE(data.length, 20); entry.writeUInt32LE(raw.length, 24); entry.writeUInt16LE(name.length, 28); entry.writeUInt32LE(at, 42);
-    parts.push(head, Buffer.from(name), data);
-    central.push(entry, Buffer.from(name));
-    at += 30 + name.length + data.length;
-  }
-  const dir = Buffer.concat(central);
-  const end = Buffer.alloc(22);
-  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(files.length, 8); end.writeUInt16LE(files.length, 10); end.writeUInt32LE(dir.length, 12); end.writeUInt32LE(at, 16);
-  return Buffer.concat([...parts, dir, end]);
+  return zip([['[Content_Types].xml', '<Types/>'], ['word/document.xml', xml]]);
 }
 
 export const RESUME = [

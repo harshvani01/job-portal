@@ -8,7 +8,8 @@ import { after, beforeEach, test } from 'node:test';
 const dir = mkdtempSync(path.join(tmpdir(), 'job-fetcher-'));
 process.env.JOB_FETCHER_DATA = dir;
 const db = await import('../src/db.js');
-const { addCompany, checkAll, importAlert, rankedJobs, stopTask, suggestCompanies, task } = await import('../src/engine.js');
+const { addCompany, suggestCompanies } = await import('../src/companies.js');
+const { checkAll, importJobs, rankedJobs, stopTask, task } = await import('../src/engine.js');
 const { createServer } = await import('../src/server.js');
 after(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
 
@@ -92,11 +93,11 @@ test('LinkedIn jobs join the posting already found, or are added once', async ()
     { id: '4000000001', title: 'Senior Software Engineer', company: 'Acme Pvt Ltd', location: 'Bengaluru', url: 'https://www.linkedin.com/jobs/view/4000000001' },
     { id: '4000000002', title: 'Platform Engineer', company: 'Stripe', location: 'India', url: 'https://www.linkedin.com/jobs/view/4000000002' },
   ];
-  const first = importAlert(alert);
+  const first = importJobs(alert, { everything: true });
   assert.deepEqual([first.found, first.matched, first.added], [2, 1, 1]);
   assert.equal(first.companies[0].name, 'Stripe', 'offers to watch a company it can fetch');
   assert.equal(rankedJobs().find((j) => j.company === 'Acme').linkedin, alert[0].url);
-  assert.equal(importAlert(alert).added, 0);
+  assert.equal(importJobs(alert, { everything: true }).added, 0);
 });
 
 test('suggests companies from the chosen areas, leaving out ones already watched', () => {

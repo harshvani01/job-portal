@@ -54,7 +54,7 @@ async function readBody(res) {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-export async function request(url, { method = 'GET', json, accept = 'application/json', tries = 3 } = {}) {
+export async function request(url, { method = 'GET', json, accept = 'application/json', tries = 3, timeout = 60_000 } = {}) {
   const { hostname } = new URL(url);
   for (let attempt = 1; ; attempt++) {
     checkStopped();
@@ -66,14 +66,14 @@ export async function request(url, { method = 'GET', json, accept = 'application
         method,
         headers: { 'user-agent': UA, accept, 'accept-language': 'en', ...(json ? { 'content-type': 'application/json' } : {}) },
         body: json ? JSON.stringify(json) : undefined,
-        signal: AbortSignal.any([AbortSignal.timeout(60_000), ...(stop ? [stop] : [])]),
+        signal: AbortSignal.any([AbortSignal.timeout(timeout), ...(stop ? [stop] : [])]),
       });
     } catch (e) {
       checkStopped();
       if (attempt < tries) { await sleep(2000 * attempt); continue; }
       throw new Error(e.name === 'TimeoutError' ? 'The site took too long to answer' : 'Could not reach the site');
     }
-    if (res.ok) return readBody(res);
+    if (res.ok) return { text: await readBody(res), address: res.url || url };
     await res.body?.cancel();
     if (res.headers.get('cf-mitigated') === 'challenge') throw new BlockedError('The site showed a bot check');
     if (res.status === 404 || res.status === 410) throw new NotFoundError('Not found');
@@ -90,5 +90,7 @@ export async function request(url, { method = 'GET', json, accept = 'application
   }
 }
 
-export const getJson = async (url, opts) => JSON.parse(await request(url, opts));
-export const getHtml = (url) => request(url, { accept: 'text/html' });
+export const getJson = async (url, opts) => JSON.parse((await request(url, opts)).text);
+/** A web page, and the address it ended up at after any redirects. */
+export const getPage = async (url, opts) => { const { text, address } = await request(url, { ...opts, accept: 'text/html' }); return { html: text, address }; };
+export const getHtml = async (url) => (await getPage(url)).html;

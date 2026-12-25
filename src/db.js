@@ -2,6 +2,8 @@ import { mkdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { isGig } from './fit.js';
+import { adKey } from './repeats.js';
 
 export const DATA_DIR = process.env.JOB_FETCHER_DATA ?? path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'data');
 mkdirSync(DATA_DIR, { recursive: true });
@@ -26,7 +28,7 @@ db.exec(`
 
 // Columns added after the first version.
 const columns = new Set(db.prepare('PRAGMA table_info(jobs)').all().map((c) => c.name));
-for (const name of ['opened_at', 'state_at']) if (!columns.has(name)) db.exec(`ALTER TABLE jobs ADD COLUMN ${name} INTEGER`);
+for (const [name, type] of [['opened_at', 'INTEGER'], ['state_at', 'INTEGER'], ['offered_at', 'INTEGER'], ['gig', 'INTEGER'], ['ad_key', 'TEXT']]) if (!columns.has(name)) db.exec(`ALTER TABLE jobs ADD COLUMN ${name} ${type}`);
 
 const prepared = new Map();
 const sql = (text) => { let s = prepared.get(text); if (!s) prepared.set(text, (s = db.prepare(text))); return s; };
@@ -45,9 +47,9 @@ export const getSetting = (key, fallback = null) => { const r = one('SELECT valu
 export const setSetting = (key, value) => run('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value', key, JSON.stringify(value));
 
 export function saveJob(j) {
-  run(`INSERT INTO jobs (id, company_id, company, title, location, url, posted, description, reqs, years, via, partial, linkedin, first_seen, last_seen)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  run(`INSERT INTO jobs (id, company_id, company, title, location, url, posted, description, reqs, years, via, partial, linkedin, gig, ad_key, first_seen, last_seen)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (id) DO UPDATE SET company = excluded.company, title = excluded.title, location = excluded.location, url = excluded.url, posted = COALESCE(jobs.posted, excluded.posted),
-         description = excluded.description, reqs = excluded.reqs, years = excluded.years, partial = excluded.partial, last_seen = excluded.last_seen, open = 1`,
-  j.id, j.companyId, j.company, j.title, j.location, j.url, j.posted ?? null, j.description, JSON.stringify(j.reqs), j.years ?? null, j.via, j.partial ? 1 : 0, j.linkedin ?? null, j.now, j.now);
+         description = excluded.description, reqs = excluded.reqs, years = excluded.years, partial = excluded.partial, gig = excluded.gig, ad_key = excluded.ad_key, last_seen = excluded.last_seen, open = 1`,
+  j.id, j.companyId, j.company, j.title, j.location, j.url, j.posted ?? null, j.description, JSON.stringify(j.reqs), j.years ?? null, j.via, j.partial ? 1 : 0, j.linkedin ?? null, isGig(j.title, j.description) ? 1 : 0, adKey(j.company, j.title, j.description), j.now, j.now);
 }

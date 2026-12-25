@@ -1,3 +1,4 @@
+import { concernsAbout } from './fit.js';
 import { findSkills, skillSet } from './skills.js';
 import { levelForYears, levelOf, titleFit } from './titles.js';
 
@@ -114,13 +115,17 @@ function skillsFit(reqs, have) {
   return met / total;
 }
 
+// The most a job can score when something rules it out as a good match.
+const HELD_BACK = 50;
+
 /** A 0-100 score for one job. The profile's titles, skills and years drive it. */
 export function scoreJob(job, profile, have = skillSet(profile.skills), now = Date.now()) {
   const thin = !job.reqs.length;
   const title = titleFit(job.title, profile.titles, { years: profile.years });
   const skills = thin ? 0.45 : skillsFit(job.reqs, have);
   // Experience scales the whole score: strong skills don't help much if the role is far too senior.
-  return Math.round(100 * (0.22 * title + 0.63 * skills + 0.15 * freshness(job.posted, now)) * (0.6 + 0.4 * experienceFit(job, profile.years)));
+  const score = Math.round(100 * (0.22 * title + 0.63 * skills + 0.15 * freshness(job.posted, now)) * (0.6 + 0.4 * experienceFit(job, profile.years)));
+  return concernsAbout(job, profile, have).length ? Math.min(score, HELD_BACK) : score;
 }
 
 /** Skills to show on a job card: the ones you have, and the requirements you don't meet. */

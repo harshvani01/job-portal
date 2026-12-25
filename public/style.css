@@ -32,7 +32,8 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 button.quiet { border-color: transparent; background: none; color: var(--soft); padding-inline: 8px; }
 button.quiet:hover:not(:disabled) { background: var(--sunken); color: var(--ink); }
 button[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); }
-input[type="text"], input[type="number"], input[type="search"], input[type="password"], textarea { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 6px 10px; min-height: 36px; width: 100%; }
+input[type="text"], input[type="number"], input[type="search"], input[type="password"], input[type="time"], textarea { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 6px 10px; min-height: 36px; width: 100%; }
+input[type="time"] { width: auto; }
 label { font-weight: 600; }
 
 .top { position: sticky; top: 0; z-index: 3; background: var(--surface); border-bottom: 1px solid var(--line); }
@@ -127,6 +128,19 @@ details p { padding-top: 8px; }
 .tick { display: flex; gap: 8px; align-items: center; font-weight: 400; }
 .tick input { width: 18px; height: 18px; accent-color: var(--accent); }
 
+.steps { margin: 0; padding-left: 22px; display: grid; gap: 4px; }
+.answers { grid-template-columns: minmax(130px, 220px) minmax(0, 1fr); align-items: center; }
+.answers .all { grid-column: 1 / -1; }
+.stack { display: grid; gap: 10px; }
+.stack ul { margin: 4px 0 0; padding-left: 20px; }
+.copylist { margin: 8px 0 0; display: grid; gap: 6px; }
+.copylist dt { color: var(--soft); font-size: .92rem; }
+.copylist dd { margin: 0; display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.paper { margin-top: 10px; padding: 16px 18px; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); font-size: .92rem; display: grid; gap: 6px; }
+.paper h4 { margin: 8px 0 0; border-bottom: 1px solid var(--line); }
+.paper .who { margin: 0; border: 0; font-size: 1.15rem; }
+.paper .head { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 0 16px; }
+
 #toast { position: fixed; left: 50%; bottom: 20px; translate: -50% 0; z-index: 4; }
 #toast > div { background: var(--ink); color: var(--bg); border-radius: var(--radius); padding: 8px 16px; max-width: min(560px, 90vw); display: flex; align-items: center; gap: 14px; }
 #toast button { background: none; color: inherit; border-color: currentColor; min-height: 30px; padding: 2px 10px; }
@@ -136,6 +150,8 @@ details p { padding-top: 8px; }
   .gain { grid-template-columns: 1fr auto; }
   .gain .meter { grid-column: 1 / -1; grid-row: 2; }
   .gain .soft { grid-column: 1 / -1; }
+  .answers { grid-template-columns: 1fr; gap: 4px; }
+  .answers input { margin-bottom: 8px; }
 }
 
 /* One pane at a time on small screens: the job covers the list until you go back. */

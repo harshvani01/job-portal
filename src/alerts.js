@@ -1,0 +1,124 @@
+import { createHash } from 'node:crypto';
+import { readAlert } from './linkedin.js';
+import { placesIn } from './places.js';
+import { companyKey, decodeEntities, htmlToText, slug } from './text.js';
+
+const SITES = [
+  ['linkedin', 'LinkedIn'], ['naukri', 'Naukri'], ['indeed', 'Indeed'], ['glassdoor', 'Glassdoor'], ['foundit', 'Foundit'], ['instahyre', 'Instahyre'], ['cutshort', 'Cutshort'],
+  ['hirist', 'Hirist'], ['iimjobs', 'iimjobs'], ['wellfound', 'Wellfound'], ['timesjobs', 'TimesJobs'], ['shine', 'Shine'], ['internshala', 'Internshala'], ['ziprecruiter', 'ZipRecruiter'],
+];
+/** What the mailbox is searched for. Nothing else is opened. */
+export const LOOK_FOR = {
+  from: ['jobalerts-noreply@linkedin.com', 'jobs-noreply@linkedin.com', 'jobs-listings@linkedin.com', '@myworkday.com',
+    'naukri.com', 'indeed.com', 'glassdoor.com', 'foundit.in', 'instahyre.com', 'cutshort.io', 'hirist.', 'iimjobs.com', 'wellfound.com', 'timesjobs.com', '@shine.com', '.shine.com', 'internshala.com', 'ziprecruiter.'],
+  subject: ['job alert', 'jobs alert', 'new jobs', 'matching jobs', 'jobs matching', 'recommended jobs', 'job recommendations', 'jobs for you', 'job opportunities'],
+};
+
+const KIND = /\b(?:engineer|developer|programmer|architect|scientist|analyst|manager|administrator|consultant|designer|specialist|researcher|sde|swe|sdet|mts|devops|sre)\b/i;
+const BUTTON = /^(?:view|see|apply|save|show|browse|explore|search|manage|edit|update|unsubscribe|share|open|click|learn|more|get|why|how|your)\b/i;
+/** Whether a link's words are one job's title, rather than a button or a link to a search. */
+const isTitle = (s) => s.length > 5 && s.length <= 140 && KIND.test(s) && !BUTTON.test(s) && !/\bjobs\b|\bopenings\b|https?:/i.test(s);
+
+const NOISE = /^(?:apply|view|see|save|easily apply|easy apply|quick apply|new|hot|urgent|actively|promoted|sponsored|responsive|early applicant|be an early|posted|req(?:uisition)?\b|job id|full[- ]?time|part[- ]?time|permanent|contract)\b|^[^\p{L}]*$|\breviews?\b|₹|[$€£]\s?\d|\b(?:lpa|lacs?|lakhs?)\b|\bper (?:year|month|hour|annum)\b|not disclosed|\bago\b|^(?:today|yesterday|just posted)$/iu;
+const YEARS = /(?<!\d)(\d{1,2})\s*(?:-|–|to)\s*\d{1,2}\s*(?:yrs?|years?)\b|(?<!\d)(\d{1,2})\s*\+\s*(?:yrs?|years?)\b/i;
+const isPlace = (s) => s.length < 120 && (placesIn(s).length > 0 || /^(?:remote|hybrid|work from home|anywhere)\b/i.test(s) || /\((?:remote|hybrid|on-?site)\)\s*$/i.test(s));
+
+/** The company, place and years written around a job's title. */
+function around(lines) {
+  const out = { company: '', location: '', years: null };
+  for (const line of lines) for (const part of line.split(/\s*[·•|]\s*|\s{3,}/).flatMap((p) => { const m = p.match(/^(.+?)\s+[-–]\s+(.+)$/); return m && isPlace(m[2]) && !isPlace(m[1]) ? [m[1], m[2]] : [p]; })) {
+    const s = part.trim();
+    const years = s.match(YEARS);
+    if (years) out.years ??= Number(years[1] ?? years[2]);
+    if (!s || years || NOISE.test(s)) continue;
+    if (isPlace(s)) out.location ||= s; else if (s.length <= 80) out.company ||= s;
+  }
+  return out;
+}
+
+const spaced = (s) => decodeURIComponent(s).replace(/[-_]+/g, ' ').trim();
+const capital = (s) => s.replace(/\b\p{L}/gu, (c) => c.toUpperCase());
+
+// Each reads what it can from the address of a job: an id, a tidy link, and any details the address spells out.
+const ADDRESSES = [
+  [/naukri\.com\/(?:jd\/)?(job-listings-([a-z0-9-]+?)-(\d{6,}))(?![\w-])/i, ([, path, words, id], title) => {
+    const span = words.match(/-(\d{1,2})-to-\d{1,2}-years$/);
+    const start = slug(title);
+    // The address reads title, company, cities, years. What follows the title up to the first city is the company.
+    const rest = words.startsWith(`${start}-`) ? words.slice(start.length + 1).replace(/-\d{1,2}-to-\d{1,2}-years$/, '').split('-') : [];
+    const city = rest.findIndex((w, i) => i > 0 && placesIn(`${w} ${rest[i + 1] ?? ''}`).some((p) => p.place.toLowerCase().startsWith(w) || placesIn(w).length));
+    return { site: 'naukri', id, url: `https://www.naukri.com/${path}`, years: span ? Number(span[1]) : null, words: rest.join('-'), company: capital((city < 0 ? rest : rest.slice(0, city)).join(' ')), location: city < 0 ? '' : [...new Set(placesIn(rest.slice(city).join(' ')).map((p) => p.place))].join(', ') };
+  }],
+  [/(?:([a-z]{2,3})\.)?indeed\.com\/[^\s"]*?[?&]jk=([0-9a-f]{8,})/i, ([, country, id]) => ({ site: 'indeed', id, url: `https://${country && country !== 'www' ? country.toLowerCase() : 'www'}.indeed.com/viewjob?jk=${id}` })],
+  [/(https:\/\/([\w-]+)\.wd\d+\.myworkdayjobs\.com\/[^\s"?#]*?\/job\/(?:([^/\s"?#]+)\/)?([^/\s"?#]+)_([\w-]+))/i, ([, url, tenant, place, words, id]) => ({ site: 'workday', id: `${tenant}-${id}`, url, title: spaced(words), location: place ? spaced(place) : '', tenant })],
+];
+function readAddress(href, title) {
+  let plain = href;
+  try { plain = decodeURIComponent(href); } catch { /* Not encoded. */ }
+  for (const text of [href, plain]) for (const [pattern, read] of ADDRESSES) { const m = text.match(pattern); if (m) return read(m, title); }
+  return null;
+}
+
+/** Each link in an email, with the text inside it and the text that follows. */
+function linksIn(html) {
+  const hrefs = [];
+  const marked = html
+    .replace(/<a\b[^>]*?\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*>/gi, (_, a, b) => { hrefs.push(decodeEntities(a ?? b).trim()); return `<p>@@A${hrefs.length - 1}@@</p>`; })
+    .replace(/<\/a>/gi, '<p>@@Z@@</p>').replace(/<\/(?:td|th|span|b|strong)>/gi, '$&<br>');
+  const links = [];
+  let before = [];
+  let inside = null;
+  for (const line of htmlToText(marked).split('\n').map((l) => l.trim()).filter(Boolean)) {
+    const start = line.match(/^@@A(\d+)@@$/);
+    if (start) { inside = { href: hrefs[start[1]], text: [], after: [], before }; links.push(inside); before = []; } else if (line === '@@Z@@') inside = null;
+    else if (inside) inside.text.push(line);
+    else { links.at(-1)?.after.push(line); before.push(line); }
+  }
+  return links;
+}
+
+const OWN_MAIL = /\b(?:careers?|talent|recruit\w*|hiring|jobs at|people team|workday)\b/i;
+/** The company behind an email sent by a careers site, or null when it comes from a job site or newsletter. */
+function senderCompany({ name = '', address = '' }, watched) {
+  const [user, domain = ''] = address.toLowerCase().split('@');
+  const labels = domain.split('.');
+  const main = labels.slice(0, /^(?:co|com|net|org|ac|gov)$/.test(labels.at(-2)) ? -2 : -1).at(-1) ?? '';
+  const plain = name.replace(/\b(?:careers?|jobs?|talent|acquisition|recruit\w*|hiring|team|alerts?|notifications?|opportunities|no-?reply|at|via|from|workday)\b/gi, ' ').replace(/[^\p{L}\p{N}&.' -]+/gu, ' ').replace(/\s+/g, ' ').trim();
+  const onWorkday = main === 'myworkday';
+  const keys = [companyKey(plain), companyKey(onWorkday ? user : main)].filter(Boolean);
+  const hit = watched.find((c) => keys.includes(companyKey(c)));
+  if (hit) return hit;
+  return onWorkday || OWN_MAIL.test(name) || /careers|talent|recruit/i.test(address) ? plain || capital(onWorkday ? user : main) : null;
+}
+
+/**
+ * Jobs in one alert email from a job site or a company's careers site.
+ * `watched` holds the names of companies being followed. Returns { source, jobs }.
+ */
+export function readJobEmail({ from = {}, subject = '', html = '', text = '', date = null }, watched = []) {
+  const domain = String(from.address ?? '').toLowerCase().split('@')[1] ?? '';
+  const [site, siteName] = SITES.find(([id]) => domain.split('.').includes(id)) ?? [];
+  // These look the same as alerts but are about jobs you've already dealt with.
+  if (/\bapplication\b|\byou applied\b|\binterview\b|\bviewed your\b/i.test(subject)) return { source: siteName ?? from.name ?? domain, jobs: [] };
+  const posted = date ? new Date(date).getTime() : null;
+  if (site === 'linkedin') return { source: siteName, jobs: readAlert(html || text).map((j) => ({ ...j, site, posted })) };
+
+  const owner = site ? null : senderCompany(from, watched);
+  const jobs = new Map();
+  for (const l of linksIn(html)) {
+    if (!/^https?:/i.test(l.href)) continue;
+    const words = l.text.find(isTitle);
+    const known = readAddress(l.href, words ?? '');
+    const title = words ?? (known?.title && isTitle(known.title) ? known.title : null);
+    if (!title) continue;
+    const near = around([...l.text.filter((t) => t !== words), ...l.after]);
+    // Naukri's address names the company, so nearby text only counts when it agrees.
+    const written = known?.words && !known.words.includes(slug(near.company)) ? '' : near.company;
+    const company = owner ?? (known?.tenant ? watched.find((c) => companyKey(c) === companyKey(known.tenant)) ?? capital(known.tenant) : written || known?.company || around(l.before.slice(-1)).company || (known && 'Company not shown'));
+    if (!company) continue;
+    const location = (near.location || known?.location || '').replace(/\s*\((?:on-?site|hybrid|remote)\)\s*$/i, '').slice(0, 160);
+    const id = known?.id ?? createHash('sha1').update([title, company, location].join('|').toLowerCase()).digest('hex').slice(0, 16);
+    if (!jobs.has(id)) jobs.set(id, { id, site: known?.site ?? site ?? 'email', title: title.slice(0, 200), company: company.slice(0, 120), location, remote: /\bremote\b|work from home/i.test(`${near.location} ${location}`), url: known?.url ?? l.href, years: known?.years ?? near.years, posted });
+  }
+  return { source: siteName ?? owner ?? from.name ?? domain, jobs: [...jobs.values()] };
+}

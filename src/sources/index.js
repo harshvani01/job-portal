@@ -326,7 +326,8 @@ export function boardFromUrl(raw) {
   if (/^(careers|jobs)\.smartrecruiters\.com$/.test(host) && parts[0]) return { ats: 'smartrecruiters', board: parts[0] };
   const wd = host.match(/^([\w-]+)\.(wd\d+)\.myworkdayjobs\.com$/);
   if (wd) { const site = parts.find((p) => !/^[a-z]{2}(-[a-z]{2})?$/i.test(p)); return site ? { ats: 'workday', board: `${wd[1]}/${wd[2]}/${site}` } : null; }
-  if (/\.oraclecloud\.com$/.test(host)) { const i = parts.indexOf('sites'); return i >= 0 && parts[i + 1] ? { ats: 'oraclecloud', board: `${host}/${parts[i + 1]}` } : null; }
+  // Oracle's careers sites can also sit on the company's own address.
+  if (/\.oraclecloud\.com$/.test(host) || u.pathname.startsWith('/hcmUI/CandidateExperience/')) { const i = parts.indexOf('sites'); return i >= 0 && parts[i + 1] ? { ats: 'oraclecloud', board: `${host}/${parts[i + 1]}` } : null; }
   return null;
 }
 

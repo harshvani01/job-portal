@@ -1,0 +1,153 @@
+import { S, act, ago, api, fill, h, link, plural, showEverything, toast, use } from './app.js';
+
+/** Choices and connections: the daily check, AI, mailbox, form answers. Loaded once, then kept up to date. */
+export let setup = null;
+export const loadSetup = async () => { setup = await api('GET', 'settings'); return setup; };
+const change = async (method, path, body) => { setup = await api(method, path, body); return setup; };
+
+/** Draws a page section now, and again whenever something in it changes. */
+function section(draw) {
+  const box = h('section');
+  const redraw = () => fill(box, ...draw(redraw));
+  if (setup) redraw(); else { fill(box, h('p', { class: 'soft' }, 'Loading...')); loadSetup().then(redraw).catch((e) => toast(e.message)); }
+  return box;
+}
+const kept = () => (setup.encrypted ? 'encrypted on this computer, for your Windows account only' : "in the app's data folder, in a file only its owner can read");
+
+// ---------- Settings ----------
+export function settingsView() {
+  return [
+    setup?.unreadable && h('p', { class: 'warn' }, 'Your saved key, mailbox, resume and answers were locked by another Windows account or computer, so they can\'t be opened here. Please enter them again.'),
+    section((redraw) => {
+      const { daily } = setup;
+      const save = (more) => act(async () => { await change('PUT', 'daily', { ...daily, ...more }); toast('Saved.'); redraw(); })();
+      return [
+        h('h2', {}, 'Every morning'),
+        h('div', { class: 'panel pad' },
+          h('div', { class: 'row' }, h('label', { class: 'tick' }, h('input', { type: 'checkbox', checked: daily.on, onchange: (e) => save({ on: e.target.checked }) }), 'Check for new jobs every day at'),
+            h('input', { type: 'time', 'aria-label': 'Time of the daily check', value: daily.at, required: true, disabled: !daily.on, onchange: (e) => e.target.value && save({ at: e.target.value }) })),
+          h('p', { class: 'soft' }, 'The app then picks up to 10 jobs for the Today list. If the computer is off or asleep at that time, it checks as soon as it can. The app has to be running.'),
+          setup.windows && h('div', { class: 'row' }, h('label', { class: 'tick' }, h('input', { type: 'checkbox', checked: daily.notify, disabled: !daily.on, onchange: (e) => save({ notify: e.target.checked }) }), 'Show a notification when the list is ready'),
+            h('button', { class: 'quiet', onclick: act(async () => { await api('POST', 'notify'); toast('Sent. If nothing appeared, check that Windows notifications are on.'); }) }, 'Show one now')),
+          setup.windows && h('label', { class: 'tick' }, h('input', { type: 'checkbox', checked: setup.startup, onchange: (e) => act(async () => { await change('PUT', 'startup', { on: e.target.checked }); toast(setup.startup ? 'Job fetcher will start in a minimised window when you sign in.' : 'It no longer starts by itself.'); redraw(); })() }), 'Start Job fetcher when I sign in to Windows')),
+      ];
+    }),
+    section((redraw) => {
+      const { connected, services } = setup.ai;
+      const about = h('p', { class: 'soft' }, 'An AI can adapt your resume to a job when you press the button on that job. It gets your resume and the ad, but not your name, email, phone number or links.');
+      if (connected) return [
+        h('h2', {}, 'AI for your resume'),
+        h('div', { class: 'panel pad' }, about,
+          h('div', { class: 'row' }, h('strong', {}, connected.name), h('label', { class: 'pickone' }, h('span', {}, 'Model'), h('select', { onchange: (e) => act(async () => { await change('PUT', 'ai', { service: connected.service, base: connected.base, model: e.target.value }); toast('Saved.'); redraw(); })() }, connected.models.map((m) => h('option', { value: m, selected: m === connected.model }, m)))),
+            h('button', { class: 'quiet', onclick: act(async () => { await change('DELETE', 'ai'); toast('The key is deleted.'); redraw(); }) }, 'Remove the key')),
+          services.find((s) => s.id === connected.service).note && h('p', { class: 'warn' }, services.find((s) => s.id === connected.service).note)),
+      ];
+      const service = h('select', { id: 'ai-service', onchange: () => details() }, services.map((s) => h('option', { value: s.id }, s.name)));
+      const key = h('input', { type: 'password', id: 'ai-key', autocomplete: 'off' });
+      const base = h('input', { type: 'text', id: 'ai-base', placeholder: 'https://openrouter.ai/api/v1' });
+      const more = h('div', { class: 'field' });
+      const details = () => {
+        const s = services.find((x) => x.id === service.value);
+        fill(more, s.id === 'other' && h('div', { class: 'field' }, h('label', { for: 'ai-base' }, 'Address'), base), s.keys && h('p', {}, link(s.keys, `Get a key from ${s.name}`)), s.note && h('p', { class: 'warn' }, s.note));
+      };
+      details();
+      return [
+        h('h2', {}, 'AI for your resume'),
+        h('form', { class: 'panel pad', onsubmit: (e) => { e.preventDefault(); act(async () => { toast('Checking the key...'); await change('PUT', 'ai', { service: service.value, key: key.value, base: base.value }); toast(`Connected. It will use ${setup.ai.connected.model}.`); redraw(); })(); } }, about,
+          h('div', { class: 'row' }, h('div', { class: 'field' }, h('label', { for: 'ai-service' }, 'Service'), service), h('div', { class: 'field grow' }, h('label', { for: 'ai-key' }, 'Key'), key)), more,
+          h('p', { class: 'soft' }, `The key is kept ${kept()}.`), h('div', {}, h('button', { class: 'primary' }, 'Save the key'))),
+      ];
+    }),
+  ];
+}
+
+// ---------- Alerts ----------
+const counted = (r) => [`${plural(r.emails, 'email')} read`, r.added && `${plural(r.added, 'new job')} added`, r.matched && `${r.matched} already found on careers pages`, r.known && `${r.known} seen before`, r.skipped && `${plural(r.skipped, 'other')} left out because the titles or places don't fit`].filter(Boolean).join(', ');
+function mailbox(redraw) {
+  const { mail } = setup;
+  if (mail.connected) return [
+    h('h2', {}, 'Your mailbox'),
+    h('div', { class: 'panel pad' },
+      h('p', {}, 'Connected to ', h('strong', {}, mail.user), `. Job alerts are read with every check.`),
+      mail.error && h('p', { class: 'warn' }, mail.error),
+      mail.at && h('p', { class: 'soft' }, `Last read ${ago(mail.at)}: ${counted(mail.last)}.`),
+      h('div', { class: 'row' }, h('button', { class: 'primary', onclick: act(async () => { const r = await api('POST', 'mail'); setup = r.settings; use(r.state); toast(`${counted(r.last)}.`); redraw(); }) }, 'Read new alerts now'),
+        h('button', { class: 'quiet', onclick: act(async () => { await change('DELETE', 'mail'); toast('Disconnected, and the password is deleted.'); redraw(); }) }, 'Disconnect'))),
+    mail.log.length > 0 && h('details', {}, h('summary', {}, 'Emails read so far'), h('ul', { class: 'list' }, mail.log.map((m) => h('li', { class: 'line' }, h('div', {}, h('h3', {}, m.site), h('p', { class: 'soft' }, `${m.subject || 'No subject'} · ${ago(m.at)}`)), h('p', { class: m.found ? 'soft' : 'warn' }, m.found ? `${plural(m.found, 'job')}, ${m.added} added` : 'No jobs found in it'))))),
+  ];
+  const user = h('input', { type: 'text', id: 'mail-user', autocomplete: 'off', inputmode: 'email', placeholder: 'you@gmail.com' });
+  const password = h('input', { type: 'password', id: 'mail-password', autocomplete: 'off' });
+  const host = h('input', { type: 'text', id: 'mail-host', placeholder: 'imap.example.com' });
+  return [
+    h('h2', {}, 'Connect your mailbox'),
+    h('form', { class: 'panel pad', onsubmit: (e) => { e.preventDefault(); act(async () => {
+      toast('Signing in...');
+      await change('PUT', 'mail', { user: user.value, password: password.value, host: host.value });
+      toast('Connected. Reading your alerts...');
+      const r = await api('POST', 'mail'); setup = r.settings; use(r.state); toast(`${counted(r.last)}.`); redraw();
+    })(); } },
+      h('p', {}, "The app then reads your job alerts every morning, from LinkedIn, Naukri, Indeed and companies' own careers sites."),
+      h('ol', { class: 'steps' },
+        h('li', {}, 'In your Google Account, turn on ', link('https://myaccount.google.com/signinoptions/twosv', '2-Step Verification'), ' if it is off.'),
+        h('li', {}, 'Create an ', link('https://myaccount.google.com/apppasswords', 'app password'), ' and name it Job fetcher.'),
+        h('li', {}, 'Paste it here. Your normal password will not work.')),
+      h('div', { class: 'row' }, h('div', { class: 'field grow' }, h('label', { for: 'mail-user' }, 'Email address'), user), h('div', { class: 'field grow' }, h('label', { for: 'mail-password' }, 'App password'), password)),
+      h('details', {}, h('summary', {}, 'Not using Gmail?'), h('p', { class: 'soft' }, 'Yahoo, iCloud, Zoho and Fastmail work with their own app passwords. For any other provider, enter its IMAP server. Outlook.com does not allow this.'), h('div', { class: 'field' }, h('label', { for: 'mail-host' }, 'Mail server'), host)),
+      h('p', { class: 'soft' }, `Only emails from job sites, or with words like "job alert" in the subject, are opened. Nothing is changed, sent or marked as read. The password is kept ${kept()}.`),
+      h('div', {}, h('button', { class: 'primary' }, 'Connect'))),
+  ];
+}
+
+export function alertsView() {
+  const out = h('div', { 'aria-live': 'polite' });
+  const send = async (text) => {
+    fill(out, h('p', { class: 'soft' }, 'Reading the alert...'));
+    try {
+      const r = await api('POST', 'linkedin', new Blob([text], { type: 'text/plain' }));
+      const parts = [r.added && `${r.added} added`, r.matched && `${r.matched} matched to postings you already have`, r.known && `${r.known} seen before`, r.skipped && `${r.skipped} from companies you hide`].filter(Boolean);
+      fill(out, h('div', { class: 'panel pad' }, h('p', {}, `${plural(r.found, 'job')} read: ${parts.join(', ')}.`),
+        r.companies.length > 0 && h('div', { class: 'row' }, h('span', {}, `Watch ${r.companies.map((c) => c.name).join(', ')} too, to get full descriptions?`), h('button', { onclick: act(async () => { const a = await api('POST', 'companies', { companies: r.companies }); use(a.state); toast(`Added ${plural(a.added.length, 'company', 'companies')}.`); fill(out); }) }, r.companies.length === 1 ? 'Add it' : `Add all ${r.companies.length}`)),
+        r.added > 0 && h('div', { class: 'row' }, h('button', { onclick: showEverything }, 'See all jobs'))));
+    } catch (e) { fill(out, h('p', { class: 'warn' }, e.message)); }
+  };
+  const area = h('textarea', { id: 'alert', rows: '4', placeholder: 'Paste the alert email here', onpaste: (e) => { const html = e.clipboardData.getData('text/html'); if (html) { e.preventDefault(); send(html); } } });
+  const file = h('input', { type: 'file', accept: '.eml,.html,.htm,.txt', id: 'eml', onchange: async (e) => { for (const f of e.target.files) await send(await f.text()); e.target.value = ''; } });
+  const refused = S.companies.filter((c) => c.status === 'blocked');
+  const named = S.companies.filter((c) => c.byName);
+  const list = (companies) => h('p', { class: 'links' }, companies.map((c) => link(c.url, c.name)));
+  return [
+    section(mailbox),
+    h('section', {}, h('h2', {}, 'Turn on the alerts'),
+      h('p', {}, "Open each search and switch on its daily email alert. LinkedIn calls it \"Set alert\". The site then does the searching, and this app never visits it."),
+      h('ul', { class: 'list' }, S.links.map((l) => h('li', { class: 'line' }, h('h3', {}, l.title), h('div', { class: 'links' }, l.links.map(([name, url]) => link(url, name)))))),
+      (refused.length > 0 || named.length > 0) && h('div', { class: 'panel pad' },
+        h('p', {}, "The app can't read these careers sites itself. Turn on job alerts there, or rely on LinkedIn and Naukri, and their jobs will come in by email."),
+        refused.length > 0 && h('div', { class: 'field' }, h('h3', {}, `Refused the app (${refused.length})`), list(refused)),
+        named.length > 0 && h('div', { class: 'field' }, h('h3', {}, `No readable careers page (${named.length})`), list(named)))),
+    h('section', {}, h('h2', {}, 'Or paste a LinkedIn alert'), h('p', {}, 'Open the email, select all, copy, and paste it here. You can also save the email as a file and choose it.'),
+      h('label', { for: 'alert', class: 'skip' }, 'Alert email'), area, h('div', { class: 'row' }, h('button', { onclick: act(async () => { if (!area.value.trim()) throw new Error('Paste an alert email first.'); await send(area.value); }) }, 'Read this'), h('label', { for: 'eml', class: 'soft' }, 'or choose a saved email'), file), out),
+  ];
+}
+
+// ---------- Answers for application forms ----------
+const USUAL = ['Notice period', 'Current pay', 'Expected pay', 'Total experience', 'Current location', 'Willing to relocate', 'Work permit or visa', 'Phone', 'LinkedIn', 'GitHub or portfolio'];
+export function answersForm() {
+  return section((redraw) => {
+    const rows = [...setup.answers, ...USUAL.filter((q) => !setup.answers.some((x) => x.q === q)).map((q) => ({ q, a: '' }))];
+    const save = (list) => act(async () => { await change('PUT', 'answers', { answers: list.filter((x) => x.a.trim()) }); })();
+    const question = h('input', { type: 'text', id: 'new-question', placeholder: 'Another question' });
+    return [
+      h('h2', {}, 'Answers for application forms'),
+      h('p', { class: 'soft' }, `Forms keep asking the same things. Fill in what you like, then copy each answer from any job. They are kept ${kept()}.`),
+      h('div', { class: 'panel pad answers' },
+        rows.map((x, i) => [h('label', { for: `answer-${i}` }, x.q), h('input', { type: 'text', id: `answer-${i}`, value: x.a, autocomplete: 'off', onchange: (e) => { rows[i] = { ...x, a: e.target.value }; save(rows).then(() => toast('Saved.')); } })]),
+        h('form', { class: 'row all', onsubmit: (e) => { e.preventDefault(); const q = question.value.trim(); if (!q) return; setup.answers = [...setup.answers.filter((x) => x.q !== q), { q, a: '' }]; redraw(); [...document.querySelectorAll('.answers label')].find((l) => l.textContent === q)?.control?.focus(); } }, h('div', { class: 'grow' }, h('label', { for: 'new-question', class: 'skip' }, 'Another question'), question), h('button', {}, 'Add'))),
+    ];
+  });
+}
+/** Your saved answers with a copy button each, for use beside an application form. */
+export function answersToCopy() {
+  const filled = setup?.answers.filter((x) => x.a) ?? [];
+  if (!filled.length) return h('p', { class: 'soft' }, 'Save your usual form answers under ', h('a', { href: '#profile' }, 'Profile'), ' and copy them from here.');
+  return h('details', {}, h('summary', {}, `Your form answers (${filled.length})`), h('dl', { class: 'copylist' }, filled.map((x) => [h('dt', {}, x.q), h('dd', {}, h('span', {}, x.a), h('button', { class: 'quiet', 'aria-label': `Copy ${x.q}`, onclick: act(async () => { await navigator.clipboard.writeText(x.a); toast(`Copied: ${x.q}.`); }) }, 'Copy'))])));
+}

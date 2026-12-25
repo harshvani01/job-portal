@@ -1,17 +1,16 @@
 import { setMaxListeners } from 'node:events';
-import { readFileSync } from 'node:fs';
+import { BY_NAME, directory, dropCompany, findCareersPage, idOf, searchDirectory, upgrade } from './companies.js';
 import { all, getSetting, one, run, saveJob, setSetting, transaction } from './db.js';
-import { BlockedError, NotFoundError, getHtml, useStopSignal } from './http.js';
+import { isGig } from './fit.js';
+import { BlockedError, NotFoundError, useStopSignal } from './http.js';
 import { readPosting, scoreJob } from './match.js';
 import { placeFits, searchCountry, tidyPlace } from './places.js';
+import { adKey } from './repeats.js';
 import { skillSet } from './skills.js';
-import { SOURCES, boardFromUrl, boardInPage, careersUrl } from './sources/index.js';
+import { SOURCES } from './sources/index.js';
 import { companyKey } from './text.js';
 import { searchPhrases, titleFit, titleKey } from './titles.js';
 
-const load = (f) => JSON.parse(readFileSync(new URL(f, import.meta.url), 'utf8'));
-export const STARTERS = load('./companies.json');
-const directory = load('./company-directory.json').rows;
 export const BOARDS = [
   { id: 'himalayas', name: 'Himalayas', about: 'Remote jobs open to your country' },
   { id: 'adzuna', name: 'Adzuna', about: 'Jobs from many sites. Needs a free key.' },
@@ -21,7 +20,6 @@ export const GOOD = 65;
 const RELEVANT = 0.6;
 const DETAIL_TIME = 90_000;
 const DAY = 86_400_000;
-export const idOf = (c) => `${c.ats}:${c.board}`;
 
 export const EMPTY_PROFILE = { titles: [], skills: [], learning: [], domains: [], years: null, locations: [], remote: true, avoid: [], blocked: [], country: null };
 export const getProfile = () => ({ ...EMPTY_PROFILE, ...getSetting('profile', {}) });
@@ -116,27 +114,62 @@ async function runTask(kind, queue, workers, each) {
   return task;
 }
 
+/** Every watched company and job board the app can read itself. */
 export function watchList() {
   const boards = getSetting('boards', { himalayas: true, adzuna: false });
   const keys = getSetting('keys', {});
   const profile = getProfile();
   return [
-    ...all('SELECT id, name, ats, board FROM companies WHERE watched = 1 ORDER BY name').filter((c) => !isBlocked(c.name, profile)),
+    ...all('SELECT id, name, ats, board FROM companies WHERE watched = 1 ORDER BY name').filter((c) => c.ats !== BY_NAME && !isBlocked(c.name, profile)),
     ...BOARDS.filter((b) => boards[b.id] && (b.id !== 'adzuna' || (keys.adzunaId && keys.adzunaKey))).map((b) => ({ name: b.name, ats: b.id, board: 'all' })),
   ];
 }
 
-/** Checks every watched company and job board. */
-export async function checkAll() {
+// Workday sites share one slow queue, so they go last and don't hold up the rest.
+const slowLast = (list) => list.sort((a, b) => (a.ats === 'workday') - (b.ats === 'workday'));
+
+/** Checks every watched company and job board, plus anything in `also`: { name, work } where work gives a result like a company's. */
+export async function checkAll({ also = [] } = {}) {
   const profile = getProfile();
   if (!profile.titles.length) throw new Error('Add at least one job title to your profile first');
-  const list = watchList();
+  const list = [...also, ...slowLast([...watchList(), ...unchecked().filter((c) => c.ats === BY_NAME)])];
   if (!list.length) throw new Error('Choose at least one company first');
   const startedAt = Date.now();
-  // Workday sites share one slow queue, so they go last and don't hold up the rest.
-  list.sort((a, b) => (a.ats === 'workday') - (b.ats === 'workday'));
-  await runTask('check', list, 10, (c) => checkOne(c, profile, { startedAt, signal: stopper.signal }));
-  if (!task.error && !stopper.signal.aborted) setSetting('lastCheck', { at: startedAt, fresh: task.fresh, blocked: task.results.filter((r) => r.status === 'blocked').length });
+  await runTask('check', list, 10, (c) => (c.work ? c.work(startedAt) : visit(c, profile, startedAt)));
+  // Nothing says when a job from an email closes, so those are dropped after a month.
+  run(`UPDATE jobs SET open = 0 WHERE via IN ('linkedin', 'email') AND first_seen < ?`, startedAt - 30 * DAY);
+  // With no connection, or behind a Wi-Fi sign-in page, every site fails. That doesn't count as having checked.
+  if (!task.error && !stopper.signal.aborted && task.results.some((r) => r.status !== 'error')) setSetting('lastCheck', { at: startedAt, fresh: task.fresh, blocked: task.results.filter((r) => r.status === 'blocked').length });
+  return task;
+}
+
+const unchecked = () => { const profile = getProfile(); return all('SELECT id, name, ats, board FROM companies WHERE watched = 1 AND checked_at IS NULL ORDER BY name').filter((c) => !isBlocked(c.name, profile)); };
+
+/** Checks one company. One known only by name gets a single look for its careers page first. */
+async function visit(c, profile, startedAt) {
+  const { signal } = stopper;
+  const check = (company) => checkOne(company, profile, { startedAt, signal });
+  if (c.ats !== BY_NAME) return check(c);
+  const found = await findCareersPage(c.name);
+  if (signal.aborted) return null;
+  if (found) {
+    const r = await check(upgrade(c.id, { name: c.name, ...found }));
+    if (signal.aborted || ['ok', 'blocked'].includes(r.status)) return r;
+    // The page found doesn't answer, so the company goes back to being followed by name.
+    upgrade(r.id, { name: c.name, ats: BY_NAME, board: c.board });
+  }
+  run(`UPDATE companies SET status = 'name', checked_at = ? WHERE id = ?`, startedAt, c.id);
+  return { name: c.name, status: 'name', relevant: 0, fresh: 0, keep: false };
+}
+
+/** Checks only the companies that haven't been checked yet, such as ones just added. */
+export async function checkNew() {
+  const profile = getProfile();
+  if (!profile.titles.length) throw new Error('Add at least one job title to your profile first');
+  const startedAt = Date.now();
+  await runTask('new', slowLast(unchecked()), 10, (c) => visit(c, profile, startedAt));
+  // A company can have an old, empty careers page beside its real one.
+  for (const r of task.results) if (r.status === 'empty' && one(`SELECT 1 AS x FROM companies WHERE id <> ? AND lower(name) = lower(?) AND status = 'ok'`, r.id, r.name)) dropCompany(r.id);
   return task;
 }
 
@@ -164,73 +197,30 @@ export async function wideSearch() {
   return task;
 }
 
-export function addCompany({ name, ats, board }) {
-  if (!SOURCES[ats] || SOURCES[ats].board || !name || !board) throw new Error('That company could not be added');
-  const id = idOf({ ats, board });
-  run('INSERT INTO companies (id, name, ats, board) VALUES (?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET watched = 1', id, String(name).slice(0, 120), ats, String(board).slice(0, 300));
-  return id;
-}
-export const dropCompany = (id) => transaction(() => {
-  run('DELETE FROM companies WHERE id = ?', id);
-  run(`DELETE FROM jobs WHERE company_id = ? AND state = ''`, id);
-});
-
-/** Starter companies in the chosen areas, best match first. */
-export function suggestCompanies(profile) {
-  const mine = new Set(all('SELECT id FROM companies').map((r) => r.id));
-  return STARTERS.filter((c) => !mine.has(idOf(c)))
-    .map((c) => ({ ...c, id: idOf(c), url: careersUrl(c), rank: c.domains.reduce((n, d, i) => { const at = profile.domains.indexOf(d); return at < 0 ? n : n + (4 - at) * (i === 0 ? 1.5 : 1); }, 0) + (profile.country === 'India' ? (c.in ? 1.5 : -3) : 0) }))
-    .filter((c) => c.domains.some((d) => profile.domains.includes(d)))
-    .sort((a, b) => b.rank - a.rank || a.name.localeCompare(b.name));
-}
-
-export function searchDirectory(text) {
-  const key = companyKey(text);
-  if (key.length < 2) return [];
-  const seen = new Set();
-  const hits = [];
-  for (const [name, ats, board] of [...STARTERS.map((c) => [c.name, c.ats, c.board]), ...directory]) {
-    const k = companyKey(name);
-    const rank = k === key ? 0 : k.startsWith(key) ? 1 : key.length > 3 && k.includes(key) ? 2 : null;
-    const id = `${ats}:${board}`;
-    if (rank === null || seen.has(id)) continue;
-    seen.add(id);
-    hits.push({ id, name, ats, board, rank, url: careersUrl({ ats, board }) });
-  }
-  return hits.sort((a, b) => a.rank - b.rank || a.name.length - b.name.length).slice(0, 12);
-}
-
-/** Works out a company from a careers link, looking inside the page if the link itself doesn't say. */
-export async function companyFromLink(link) {
-  let found = boardFromUrl(link);
-  if (!found) {
-    const url = /^https?:/i.test(link) ? link : `https://${link}`;
-    try { found = boardInPage(await getHtml(url)); } catch (e) { throw new Error(`That page could not be opened. ${e.message}.`); }
-  }
-  if (!found) throw new Error("That careers site isn't supported yet. Try the company's name instead.");
-  const listed = directory.find(([, ats, board]) => ats === found.ats && board.toLowerCase() === found.board.toLowerCase());
-  const plain = found.board.split('/')[0].replace(/[-_.]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
-  return { name: listed?.[0] ?? plain, ...found };
-}
-
-/** Adds jobs from a LinkedIn alert, matching them to postings already found on careers pages. */
-export function importAlert(jobs) {
-  const now = Date.now();
+/**
+ * Adds jobs from alert emails, matching them to postings already found on careers pages.
+ * With `everything` they are all kept. Otherwise only those that suit the profile, because many of these emails mix in others.
+ */
+export function importJobs(jobs, { everything = false, now = Date.now() } = {}) {
+  const profile = getProfile();
   const byCompany = new Map();
-  for (const r of all(`SELECT id, company, title FROM jobs WHERE via <> 'linkedin' AND open = 1`)) {
+  for (const r of all(`SELECT id, company, title FROM jobs WHERE via NOT IN ('linkedin', 'email') AND open = 1`)) {
     const k = companyKey(r.company);
     if (!byCompany.has(k)) byCompany.set(k, []);
     byCompany.get(k).push(r);
   }
   const watched = new Set(all('SELECT name FROM companies WHERE watched = 1').map((r) => companyKey(r.name)));
-  const out = { found: jobs.length, added: 0, matched: 0, known: 0, companies: [] };
+  const out = { found: jobs.length, added: 0, matched: 0, known: 0, skipped: 0, companies: [] };
   for (const j of jobs) {
+    const site = j.site ?? 'linkedin';
     const same = byCompany.get(companyKey(j.company))?.find((r) => titleKey(r.title) === titleKey(j.title));
-    if (same) { run('UPDATE jobs SET linkedin = ? WHERE id = ?', j.url, same.id); out.matched++; continue; }
-    const id = `linkedin:${j.id}`;
-    if (one('SELECT 1 AS x FROM jobs WHERE id = ?', id)) { out.known++; continue; }
+    if (same) { if (site === 'linkedin') run('UPDATE jobs SET linkedin = ? WHERE id = ?', j.url, same.id); out.matched++; continue; }
+    const id = `${site}:${j.id}`;
+    if (run('UPDATE jobs SET last_seen = ? WHERE id = ?', now, id).changes) { out.known++; continue; }
+    const location = tidyPlace(j.location || (j.remote ? 'Remote' : ''));
+    if (isBlocked(j.company, profile) || (!everything && !fromEmailSuits({ ...j, location }, profile))) { out.skipped++; continue; }
     const { reqs } = readPosting(j.title, '');
-    saveJob({ id, companyId: 'linkedin', company: j.company, title: j.title, location: j.location || (j.remote ? 'Remote' : ''), url: j.url, posted: now, description: '', reqs, years: null, via: 'linkedin', partial: true, linkedin: j.url, now });
+    saveJob({ id, companyId: site, company: j.company, title: j.title, location, url: j.url, posted: j.posted ?? now, description: '', reqs, years: j.years ?? null, via: site === 'linkedin' ? 'linkedin' : 'email', partial: true, linkedin: site === 'linkedin' ? j.url : null, now });
     out.added++;
     if (!watched.has(companyKey(j.company)) && !out.companies.some((c) => companyKey(c.name) === companyKey(j.company))) {
       const hit = searchDirectory(j.company).find((c) => c.rank === 0);
@@ -239,18 +229,21 @@ export function importAlert(jobs) {
   }
   return out;
 }
+// Emails often leave the place out, and that alone shouldn't drop a job.
+const fromEmailSuits = (job, profile) => (job.location ? suits(job, profile) : titleFit(job.title, profile.titles, { years: profile.years }) >= RELEVANT && !avoided(job.title, profile.avoid));
 
 const parse = (r) => ({ ...r, reqs: JSON.parse(r.reqs) });
-const COLUMNS = 'id, company_id, company, title, location, url, posted, reqs, years, via, partial, linkedin, first_seen, last_seen, open, state, state_at, opened_at';
+const COLUMNS = 'id, company_id, company, title, location, url, posted, reqs, years, via, partial, linkedin, gig, ad_key, first_seen, last_seen, open, state, state_at, opened_at, offered_at';
 
-// Raise this when the rules in skills.js or match.js change, so stored postings are read again.
-const RULES = 1;
+// Raise this when the rules in skills.js, match.js, fit.js or repeats.js change, so stored postings are read again.
+const RULES = 2;
 export function rereadPostings() {
   if (getSetting('rules') === RULES) return;
   transaction(() => {
-    for (const r of all('SELECT id, title, description FROM jobs')) {
+    for (const r of all('SELECT id, company, title, description FROM jobs')) {
       const { reqs, years } = readPosting(r.title, r.description);
-      run('UPDATE jobs SET reqs = ?, years = ? WHERE id = ?', JSON.stringify(reqs), years, r.id);
+      // An alert email can give the years without a description, so those aren't cleared.
+      run('UPDATE jobs SET reqs = ?, years = COALESCE(?, CASE WHEN description = \'\' THEN years END), gig = ?, ad_key = ? WHERE id = ?', JSON.stringify(reqs), years, isGig(r.title, r.description) ? 1 : 0, adKey(r.company, r.title, r.description), r.id);
     }
   });
   setSetting('rules', RULES);
@@ -261,7 +254,7 @@ export function rankedJobs(profile = getProfile()) {
   const have = skillSet(profile.skills);
   const now = Date.now();
   return all(`SELECT ${COLUMNS} FROM jobs WHERE open = 1 OR state IN ('saved', 'applied')`).map(parse)
-    .filter((j) => j.state === 'saved' || j.state === 'applied' || (!isBlocked(j.company, profile) && (j.via === 'linkedin' || suits(j, profile))))
+    .filter((j) => j.state === 'saved' || j.state === 'applied' || (!isBlocked(j.company, profile) && (j.via === 'linkedin' || (j.via === 'email' ? fromEmailSuits : suits)(j, profile))))
     .map((j) => ({ ...j, score: scoreJob(j, profile, have, now) }))
     .sort((a, b) => b.score - a.score || (b.posted ?? 0) - (a.posted ?? 0));
 }

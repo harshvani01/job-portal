@@ -3,26 +3,39 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { all, getSetting, one, run, setSetting } from './db.js';
-import {
-  BOARDS, GOOD, addCompany, checkAll, companyFromLink, dropCompany, EMPTY_PROFILE, getProfile, importAlert, rankedJobs, rereadPostings,
-  searchDirectory, stopTask, suggestCompanies, task, watchList, wideSearch,
-} from './engine.js';
+import { aiStatus, connectAi, disconnectAi } from './ai.js';
+import { BY_NAME, addCompany, addMany, companyFromLink, dropCompany, searchDirectory, suggestCompanies } from './companies.js';
+import { resumeDocx } from './docx.js';
+import { BOARDS, GOOD, checkAll, checkNew, EMPTY_PROFILE, getProfile, importJobs, rankedJobs, rereadPostings, stopTask, task, wideSearch } from './engine.js';
+import { concernsAbout } from './fit.js';
 import { readAlert, searchLinks } from './linkedin.js';
+import { connectMailbox, disconnectMailbox, mailStatus, mailToCheck, readMailbox } from './mail.js';
 import { openInBrowser } from './open.js';
 import { explain, skillGains } from './match.js';
 import { placeTags, searchCountry } from './places.js';
+import { ENCRYPTED, getPrivate, loadPrivate, setPrivate } from './private.js';
+import { groupRepeats } from './repeats.js';
 import { readResume, resumeText, suggestDomains, suggestTitles } from './resume.js';
 import { DOMAINS, normalizeSkill, skillSet } from './skills.js';
 import { backupLink, careersUrl } from './sources/index.js';
+import { madeResume, makeResume, resumeFileName } from './tailor.js';
+import { companyKey } from './text.js';
+import { getDaily, isDue, seenToday, tick, updateToday } from './today.js';
+import { ON_WINDOWS, notify, setStartsWithWindows, startsWithWindows } from './windows.js';
 
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
-const FILES = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'], '/icon.svg': ['icon.svg', 'image/svg+xml'] };
-const HALF_DAY = 12 * 3_600_000;
+const FILES = {
+  '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/setup.js': ['setup.js', 'text/javascript'], '/resume.js': ['resume.js', 'text/javascript'],
+  '/style.css': ['style.css', 'text/css'], '/icon.svg': ['icon.svg', 'image/svg+xml'],
+};
 // A container has no browser to open links in.
 const HAS_BROWSER = !process.env.NO_BROWSER;
 
 class Refused extends Error {}
 const need = (ok, message) => { if (!ok) throw new Refused(message); };
+/** Shows the person why something failed, instead of a general error. */
+const told = (work) => work.catch((e) => { throw new Refused(e.message); });
+class Download { constructor(name, bytes, type) { Object.assign(this, { name, bytes, type }); } }
 
 async function body(req, limit = 1_000_000) {
   const chunks = [];
@@ -48,14 +61,25 @@ function state() {
   const profile = getProfile();
   const keys = getSetting('keys', {});
   const matches = {};
-  const jobs = rankedJobs(profile).filter((j) => j.state !== 'hidden');
-  for (const j of jobs) matches[j.company_id] = (matches[j.company_id] ?? 0) + 1;
+  const jobs = groupRepeats(rankedJobs(profile)).filter((j) => j.state !== 'hidden');
+  for (const j of jobs) for (const k of [j.company_id, companyKey(j.company)]) matches[k] = (matches[k] ?? 0) + 1;
   return {
     ready: !!getSetting('profile'), profile, areas: DOMAINS, good: GOOD, opensLinks: HAS_BROWSER, jobCount: jobs.length,
-    companies: all('SELECT * FROM companies ORDER BY name').map((c) => ({ ...c, url: careersUrl(c), matches: matches[c.id] ?? 0 })),
+    companies: all('SELECT * FROM companies ORDER BY name COLLATE NOCASE').map((c) => (c.ats === BY_NAME
+      ? { ...c, byName: true, url: `https://www.google.com/search?q=${encodeURIComponent(`${c.name} careers`)}`, matches: matches[companyKey(c.name)] ?? 0 }
+      : { ...c, url: careersUrl(c), matches: matches[c.id] ?? 0 })),
     suggestions: suggestCompanies(profile), titleIdeas: suggestTitles(profile.skills).filter((t) => !profile.titles.includes(t)),
     boards: BOARDS.map((b) => ({ ...b, on: getSetting('boards', { himalayas: true, adzuna: false })[b.id] === true })), adzunaReady: !!(keys.adzunaId && keys.adzunaKey),
     lastCheck: getSetting('lastCheck'), wide: getSetting('wide'), task, links: searchLinks(profile),
+  };
+}
+
+/** Choices and connections shown under Settings, Profile and Alerts. Keys and passwords are never included. */
+async function settings() {
+  const { unreadable = false, resume = null, answers = [] } = await loadPrivate();
+  return {
+    daily: getDaily(), windows: ON_WINDOWS && HAS_BROWSER, startup: startsWithWindows(), encrypted: ENCRYPTED, unreadable,
+    ai: await aiStatus(), mail: await mailStatus(), answers, resume: resume && { name: resume.name, at: resume.at },
   };
 }
 
@@ -68,13 +92,16 @@ function jobList() {
   const jobs = rankedJobs(profile);
   // After the very first check everything is new, so marking it would say nothing.
   const allNew = jobs.every((j) => j.first_seen >= since);
+  const refOf = (j) => { const ref = j.id.slice(j.company_id.length + 1); return ref.includes('://') || j.via === 'email' ? null : ref; };
   return {
-    jobs: jobs.map(({ reqs, company_id: source, ...j }) => {
+    today: getSetting('today'),
+    jobs: groupRepeats(jobs).map(({ reqs, company_id, ad_key: _, gig, ...j }) => {
       const { matched, missing } = explain({ reqs }, have);
-      const ref = j.id.slice(source.length + 1);
       return {
-        ...j, ref: ref.includes('://') ? null : ref, backup: backupLink({ ...j, company_id: source }), open: !!j.open, partial: !!j.partial, isNew: !allNew && j.first_seen >= since,
-        places: placeTags(j.location, profile.country), matched, missing: missing.map((m) => ({ name: m, learning: m.split(' or ').some((s) => learning.has(s.toLowerCase())) })),
+        ...j, ref: refOf({ ...j, company_id }), backup: backupLink({ ...j, company_id }), site: j.via === 'email' ? company_id : null, open: !!j.open, partial: !!j.partial, isNew: !allNew && j.first_seen >= since,
+        places: [...new Set([j, ...j.repeats].flatMap((r) => placeTags(r.location, profile.country)))], concerns: concernsAbout({ ...j, gig }, profile, have),
+        repeats: j.repeats.map((r) => ({ id: r.id, ref: refOf(r), url: r.url, location: r.location, posted: r.posted, opened_at: r.opened_at })),
+        matched, missing: missing.map((m) => ({ name: m, learning: m.split(' or ').some((s) => learning.has(s.toLowerCase())) })),
       };
     }),
   };
@@ -82,27 +109,38 @@ function jobList() {
 
 function skillReport(url) {
   const profile = getProfile();
-  const jobs = rankedJobs(profile).filter((j) => j.state !== 'hidden' && !j.partial);
+  const jobs = groupRepeats(rankedJobs(profile)).filter((j) => j.state !== 'hidden' && !j.partial);
   const tried = words((url.searchParams.get('try') ?? '').split(','), 12).map(normalizeSkill);
   const { good, gains } = skillGains(jobs, profile, GOOD);
   const more = (list) => (list.length ? skillGains(jobs, profile, GOOD, list).good - good : 0);
   return { jobs: jobs.length, good, top: gains.filter((g) => g.asked > 1).slice(0, 20), learning: { skills: profile.learning, gained: more(profile.learning) }, tried: { skills: tried, gained: more(tried) } };
 }
 
-const start = (work) => { need(!task.running, 'A check is already running'); work().catch((e) => { task.error = e.message; }); };
+let newWaiting = false;
+function start(work) {
+  need(!task.running, 'A check is already running');
+  work().then(() => updateToday()).catch((e) => { task.error = e.message; }).finally(() => { if (newWaiting) { newWaiting = false; start(checkNew); } });
+}
+/** Checks companies that were just added, now or as soon as the running check is over. */
+const startNew = () => { if (task.running) newWaiting = true; else start(checkNew); };
+const fullCheck = async () => checkAll({ also: await mailToCheck() });
 
 async function api(req, url) {
   const route = `${req.method} ${url.pathname}`;
   const id = decodeURIComponent(url.pathname.split('/')[3] ?? '');
-  switch (route.replace(/^((?:DELETE|PUT|GET) \/api\/(?:companies|jobs))\/.+$/, '$1/:id')) {
+  switch (route.replace(/^((?:DELETE|PUT|GET) \/api\/(?:companies|jobs)|(?:GET|POST) \/api\/resumes)\/.+$/, '$1/:id')) {
     case 'GET /api/state': return state();
     case 'GET /api/task': return task;
     case 'POST /api/resume': {
       const name = decodeURIComponent(String(req.headers['x-file-name'] ?? ''));
-      const draft = readResume(await resumeText(name, await body(req, 12_000_000)).catch((e) => { throw new Refused(e.message); }));
+      const text = await told(resumeText(name, await body(req, 12_000_000)));
+      const draft = readResume(text);
       const old = getSetting('profile') ?? EMPTY_PROFILE;
-      setSetting('profile', cleanProfile({ ...draft, learning: old.learning, avoid: old.avoid, blocked: old.blocked, locations: old.locations.length ? old.locations : draft.locations, remote: old.remote }));
-      return state();
+      // A profile that's already filled in may have been edited by hand, so a newer resume only adds skills to it.
+      const next = cleanProfile(old.titles.length ? { ...old, skills: [...old.skills, ...draft.skills] } : { ...draft, learning: old.learning, avoid: old.avoid, blocked: old.blocked, locations: old.locations.length ? old.locations : draft.locations, remote: old.remote });
+      setSetting('profile', next);
+      await setPrivate('resume', { name: name.slice(0, 200), at: Date.now(), text });
+      return { state: state(), added: old.titles.length ? next.skills.filter((x) => !old.skills.includes(x)) : null };
     }
     case 'PUT /api/profile': {
       const next = cleanProfile(await json(req));
@@ -112,11 +150,21 @@ async function api(req, url) {
     }
     case 'POST /api/areas': { const { skills } = await json(req); return suggestDomains(words(skills, 150)); }
     case 'POST /api/companies': {
-      const { companies, link } = await json(req);
-      const list = link ? [await companyFromLink(String(link).trim()).catch((e) => { throw new Refused(e.message); })] : (companies ?? []).slice(0, 200);
+      // `instead` is a company followed by name, to be swapped for the careers page that was picked.
+      const { companies, instead } = await json(req);
+      const list = (companies ?? []).slice(0, 200);
       need(list.length, 'Choose at least one company');
       for (const c of list) { try { addCompany(c); } catch (e) { throw new Refused(e.message); } }
+      if (instead) dropCompany(String(instead));
+      if (getSetting('lastCheck')) startNew();
       return { added: list.map((c) => c.name), state: state() };
+    }
+    case 'POST /api/companies/many': {
+      const { text } = await json(req);
+      const result = await addMany(String(text ?? '').slice(0, 100_000));
+      need(Object.values(result).some((l) => l.length), 'No company names were found in that');
+      if (result.added.length || result.byName.length) startNew();
+      return { ...result, state: state() };
     }
     case 'GET /api/companies/:id': return searchDirectory(url.searchParams.get('q') ?? '');
     case 'DELETE /api/companies/:id': dropCompany(id); return state();
@@ -126,7 +174,7 @@ async function api(req, url) {
       setSetting('boards', { himalayas: b.himalayas !== false, adzuna: b.adzuna === true });
       return state();
     }
-    case 'POST /api/check': start(checkAll); return task;
+    case 'POST /api/check': start(fullCheck); return task;
     case 'POST /api/wide': start(wideSearch); return task;
     case 'POST /api/stop': stopTask(); return task;
     case 'GET /api/jobs': return jobList();
@@ -147,10 +195,48 @@ async function api(req, url) {
     case 'POST /api/linkedin': {
       const jobs = readAlert((await body(req, 5_000_000)).toString('utf8'));
       need(jobs.length, 'No LinkedIn jobs were found. Copy the whole alert email, or save it as an .eml file and choose that.');
-      return importAlert(jobs);
+      return importJobs(jobs, { everything: true });
+    }
+    case 'POST /api/seen': seenToday(); return { ok: true };
+    case 'GET /api/settings': return settings();
+    case 'PUT /api/daily': {
+      const d = await json(req);
+      need(/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(d.at), 'Choose a time');
+      setSetting('daily', { on: d.on !== false, at: d.at, notify: d.notify !== false });
+      return settings();
+    }
+    case 'PUT /api/startup': need(ON_WINDOWS && HAS_BROWSER, 'This only works on Windows'); await told(setStartsWithWindows((await json(req)).on === true)); return settings();
+    case 'POST /api/notify': need(ON_WINDOWS && HAS_BROWSER, 'This only works on Windows'); await told(notifyToday(updateToday(), req.headers.host)); return { ok: true };
+    case 'PUT /api/ai': await told(connectAi(await json(req))); return settings();
+    case 'DELETE /api/ai': await disconnectAi(); return settings();
+    case 'PUT /api/mail': await told(connectMailbox(await json(req))); return settings();
+    case 'POST /api/mail': { const last = await told(readMailbox()); updateToday(); return { last, settings: await settings(), state: state() }; }
+    case 'DELETE /api/mail': await disconnectMailbox(); return settings();
+    case 'PUT /api/answers': {
+      const { answers } = await json(req);
+      await setPrivate('answers', (Array.isArray(answers) ? answers : []).slice(0, 60).map(({ q, a }) => ({ q: String(q ?? '').trim().slice(0, 120), a: String(a ?? '').trim().slice(0, 2000) })).filter((x) => x.q));
+      return settings();
+    }
+    case 'POST /api/resumes/:id': {
+      const job = one('SELECT id, title, company, description FROM jobs WHERE id = ?', id);
+      need(job, 'That job is no longer stored');
+      return told(makeResume(job, getProfile()));
+    }
+    case 'GET /api/resumes/:id': {
+      const made = await madeResume(id);
+      if (url.pathname.split('/')[4] !== 'file') return { made };
+      const job = one('SELECT title, company FROM jobs WHERE id = ?', id);
+      need(made && job, 'Make the resume first');
+      return new Download(resumeFileName(made, job), resumeDocx(made), 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
     }
     default: return null;
   }
+}
+
+/** Tells the person about today's list, in a Windows notification that opens it. */
+async function notifyToday(list, host) {
+  const lines = list.slice(0, 3).map((j) => `${j.score}  ${j.title.trim()}, ${j.company}`);
+  await notify({ title: list.length ? `${list.length} ${list.length === 1 ? 'job' : 'jobs'} picked for you today` : 'Nothing new worth your time today', lines, url: `http://${host}/#jobs` });
 }
 
 const HEADERS = {
@@ -171,6 +257,10 @@ export function createServer() {
       const file = req.method === 'GET' && FILES[url.pathname];
       if (file) return send(200, await readFile(path.join(PUBLIC, file[0])), file[1]);
       const out = await api(req, url);
+      if (out instanceof Download) {
+        res.writeHead(200, { ...HEADERS, 'content-type': out.type, 'content-length': out.bytes.length, 'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(out.name)}` });
+        return res.end(out.bytes);
+      }
       return out === null ? send(404, { error: 'Not found' }) : send(200, out);
     } catch (e) {
       if (!(e instanceof Refused)) console.error(e);
@@ -203,8 +293,13 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     const address = `http://localhost:${server.address().port}`;
     console.log(`Job fetcher is running at ${address}\nPress Ctrl+C to stop it.`);
     openPage(address);
-    const last = getSetting('lastCheck')?.at;
-    if (last && Date.now() - last > HALF_DAY && watchList().length) { console.log('Checking for new jobs...'); checkAll().catch((e) => console.error(e.message)); }
+    if (!getSetting('lastCheck')) return;
+    // When a check is due the list is made after it, so that new arrivals come first.
+    if (!isDue()) updateToday();
+    // Looks every minute whether the day's check is due, so it also catches up after sleep.
+    const look = async () => tick({ also: await mailToCheck(), done: async (list) => { if (getDaily().notify && ON_WINDOWS && HAS_BROWSER && list.length) await notifyToday(list, `localhost:${server.address().port}`); } }).catch((e) => console.error(e.message));
+    setInterval(look, 60_000);
+    look();
   });
   listen(server, Number(process.env.PORT) || 4321);
 }

@@ -1,5 +1,7 @@
 // Daily check without the web page: npm run check
 import { GOOD, checkAll, rankedJobs, rereadPostings, task } from './engine.js';
+import { mailToCheck } from './mail.js';
+import { updateToday } from './today.js';
 
 if (process.argv[2] !== 'check') {
   console.log('Usage: npm run check');
@@ -9,7 +11,8 @@ if (process.argv[2] !== 'check') {
 const timer = setInterval(() => console.log(`Checked ${task.done} of ${task.total}...`), 10_000);
 try {
   rereadPostings();
-  await checkAll();
+  await checkAll({ also: await mailToCheck() });
+  updateToday();
   clearInterval(timer);
   const fresh = rankedJobs().filter((j) => j.first_seen >= task.startedAt && j.state === '');
   const good = fresh.filter((j) => j.score >= GOOD);
