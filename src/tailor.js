@@ -195,7 +195,8 @@ export function checkAnswer(answer, { name, contact, blocks, skills, secrets = [
   const held = skillSet([...findSkills(source), ...skills]);
   const gaps = list(answer.gaps).map((g) => text(g, 120)).filter((g) => { const named = findSkills(g); return g && !(named.length && named.every((s) => held.has(s.toLowerCase()))); }).slice(0, 10);
   const reveal = (v) => JSON.parse(JSON.stringify(v).replace(/\[private-(\d+)\]/g, (m, n) => (secrets[n - 1] ? JSON.stringify(secrets[n - 1]).slice(1, -1) : m)));
-  return reveal({ name, contact, sections, changes: list(answer.changes).map((c) => text(c, 240)).filter(Boolean).slice(0, 6), gaps, fixed, left });
+  const made = reveal({ name, contact, sections, changes: list(answer.changes).map((c) => text(c, 240)).filter(Boolean).slice(0, 6), gaps, fixed, left });
+  return { ...made, fixed: made.fixed.filter((f) => f.said !== f.now) };
 }
 
 /** What an AI would get for one job, and the parts of the resume behind it. `person` is the name to leave out. */

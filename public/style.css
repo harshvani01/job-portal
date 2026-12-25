@@ -96,6 +96,7 @@ svg.filled { fill: currentColor; }
 #detail .text { white-space: pre-line; max-width: 75ch; }
 a.primary { display: inline-flex; align-items: center; min-height: 34px; padding: 6px 14px; border-radius: var(--radius); background: var(--accent); color: var(--accent-ink); font-weight: 600; text-decoration: none; }
 .why { border-block: 1px solid var(--line); padding-block: 14px; }
+.why + .why { border-top: 0; padding-top: 0; }
 .why > div { display: grid; gap: 6px; }
 .chip.have, .chip.lack { padding: 1px 10px; min-height: 28px; }
 .chip.have { background: var(--accent-soft); color: var(--accent); }

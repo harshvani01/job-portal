@@ -121,6 +121,11 @@ test('the morning check waits for a connection, and failing everywhere does not 
   assert.equal(made, 1, 'once a day');
 });
 
+async function onServer(work) {
+  const server = createServer();
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  try { return await work(`http://127.0.0.1:${server.address().port}/api`); } finally { server.close(); }
+}
 const acmeLists = (...jobs) => { globalThis.fetch = async (url) => (String(url).endsWith('/acme/jobs') ? reply({ jobs: jobs.map(([id, city]) => ({ id, title: 'Senior Software Engineer', location: { name: `${city}, India` }, absolute_url: `https://example.com/${id}` })) }) : reply({ content: TEXT.repeat(2) })); };
 test('a job in both an alert email and a careers page is listed once, with what you decided about it', async () => {
   await addMany('https://boards.greenhouse.io/acme');
@@ -150,13 +155,21 @@ test('an ad you hid stays hidden when it closes and is posted again', async () =
 test('the page is told at once that a check has started', async () => {
   await addMany('https://boards.greenhouse.io/acme');
   acmeLists([1, 'Bengaluru']);
-  const server = createServer();
-  await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  try {
-    const answer = await (await realFetch(`http://127.0.0.1:${server.address().port}/api/check`, { method: 'POST' })).json();
-    assert.equal(answer.running, true);
+  await onServer(async (base) => {
+    assert.equal((await (await realFetch(`${base}/check`, { method: 'POST' })).json()).running, true);
     while (task.running) await new Promise((r) => setTimeout(r, 20));
-  } finally { server.close(); }
+  });
+});
+
+test('jobs stay marked as new until the next morning, also after checking again', async () => {
+  const midnight = new Date().setHours(0, 0, 0, 0);
+  db.setSetting('daily', { on: true, at: '00:00' });
+  db.setSetting('lastCheck', { at: Date.now() });
+  const early = addJob('Acme', { seen: midnight + 1 });
+  const marked = () => onServer(async (base) => (await (await realFetch(`${base}/jobs`)).json()).jobs.filter((j) => j.isNew).map((j) => j.id));
+  assert.deepEqual(await marked(), [], 'after the very first check it would say nothing');
+  addJob('Globex', { seen: midnight - 3 * 86_400_000 });
+  assert.deepEqual(await marked(), [early]);
 });
 
 test('reads company names however they were pasted', () => {

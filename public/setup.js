@@ -40,7 +40,7 @@ export function settingsView() {
         h('div', { class: 'panel pad' }, about,
           h('div', { class: 'row' }, h('strong', {}, connected.name), h('label', { class: 'pickone' }, h('span', {}, 'Model'), h('select', { onchange: (e) => act(async () => { await change('PUT', 'ai', { service: connected.service, base: connected.base, model: e.target.value }); toast('Saved.'); redraw(); })() }, connected.models.map((m) => h('option', { value: m, selected: m === connected.model }, m)))),
             h('button', { class: 'quiet', onclick: act(async () => { await change('DELETE', 'ai'); toast('The key is deleted.'); redraw(); }) }, 'Remove the key')),
-          services.find((s) => s.id === connected.service).note && h('p', { class: 'warn' }, services.find((s) => s.id === connected.service).note)),
+          connected.service === 'gemini' && h('p', { class: 'warn' }, services.find((s) => s.id === 'gemini').note)),
       ];
       const service = h('select', { id: 'ai-service', onchange: () => details() }, services.map((s) => h('option', { value: s.id }, s.name)));
       const key = h('input', { type: 'password', id: 'ai-key', autocomplete: 'off' });
@@ -48,7 +48,7 @@ export function settingsView() {
       const more = h('div', { class: 'field' });
       const details = () => {
         const s = services.find((x) => x.id === service.value);
-        fill(more, s.id === 'other' && h('div', { class: 'field' }, h('label', { for: 'ai-base' }, 'Address'), base), s.keys && h('p', {}, link(s.keys, `Get a key from ${s.name}`)), s.note && h('p', { class: 'warn' }, s.note));
+        fill(more, s.id === 'other' && h('div', { class: 'field' }, h('label', { for: 'ai-base' }, 'Address'), base), s.keys && h('p', {}, link(s.keys, `Get a key from ${s.name}`)), s.note && h('p', { class: s.id === 'gemini' ? 'warn' : 'soft' }, s.note));
       };
       details();
       return [

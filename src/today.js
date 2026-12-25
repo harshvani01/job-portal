@@ -16,7 +16,7 @@ const TOO_OLD = 60 * DAY;
 export const getDaily = () => ({ on: true, at: '08:00', notify: true, ...getSetting('daily', {}) });
 
 /** The latest moment a daily check was meant to run, `days` from today's or yesterday's. */
-function dueTime(now, days = 0) {
+export function dueTime(now, days = 0) {
   const [hour, minute] = getDaily().at.split(':').map(Number);
   const due = new Date(now);
   due.setHours(hour, minute, 0, 0);

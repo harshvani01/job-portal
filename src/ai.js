@@ -5,7 +5,7 @@ export const SERVICES = {
   gemini: { name: 'Google Gemini', base: 'https://generativelanguage.googleapis.com/v1beta/openai', keys: 'https://aistudio.google.com/apikey', prefer: [/helium/, /flash(?!.*lite)/], note: "On Gemini's free plan, Google's reviewers may read what is sent, and its terms ask you not to send personal information. Use a key with billing turned on for your resume." },
   openai: { name: 'OpenAI', base: 'https://api.openai.com/v1', keys: 'https://platform.openai.com/api-keys', prefer: [/^gpt-[\d.]+-sol$/, /^gpt-[\d.]+-terra$/, /^gpt-\d/] },
   claude: { name: 'Anthropic Claude', base: 'https://api.anthropic.com/v1', keys: 'https://platform.claude.com/settings/keys', prefer: [/sonnet/, /haiku/], ownFormat: true },
-  other: { name: 'Another service', note: 'Anything that accepts the OpenAI format, such as OpenRouter. With Ollama (http://localhost:11434/v1) nothing leaves this computer.' },
+  other: { name: 'Another service', prefer: [/claude-sonnet/, /gpt-[\d.]+/, /gemini/, /qwen|llama|mistral|gemma/], note: 'Anything that accepts the OpenAI format, such as OpenRouter. With Ollama (http://localhost:11434/v1) nothing leaves this computer.' },
 };
 const NOT_FOR_TEXT = /embed|tts|whisper|transcri|audio|realtime|image|vision-preview|dall|moderation|sora|veo|imagen|video|live|aqa|robotics|computer-use/i;
 
@@ -41,7 +41,7 @@ export async function connectAi({ service, key, base, model }) {
   const models = data.map((m) => String(m.id).replace(/^models\//, '')).filter((id) => !NOT_FOR_TEXT.test(id)).sort((a, b) => b.localeCompare(a, 'en', { numeric: true }));
   if (!models.length) throw new Error('This key has no models that can write text');
   const pick = SERVICES[service].prefer?.map((p) => models.find((m) => p.test(m))).find(Boolean) ?? models[0];
-  await setPrivate('ai', { ...ai, models: models.slice(0, 200), model: models.includes(model) ? model : pick });
+  await setPrivate('ai', { ...ai, models: models.slice(0, 1000), model: models.includes(model) ? model : pick });
 }
 export const disconnectAi = () => setPrivate('ai', undefined);
 

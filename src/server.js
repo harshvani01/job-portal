@@ -20,7 +20,7 @@ import { DOMAINS, normalizeSkill, skillSet } from './skills.js';
 import { backupLink, careersUrl } from './sources/index.js';
 import { guessName, hasName, madeResume, makeResume, prepare, resumeFileName } from './tailor.js';
 import { companyKey } from './text.js';
-import { getDaily, isDue, seenToday, tick, updateToday } from './today.js';
+import { dueTime, getDaily, isDue, seenToday, tick, updateToday } from './today.js';
 import { ON_WINDOWS, notify, setStartsWithWindows, startsWithWindows } from './windows.js';
 
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
@@ -89,17 +89,18 @@ function jobList() {
   const profile = getProfile();
   const have = skillSet(profile.skills);
   const learning = skillSet(profile.learning);
-  const since = getSetting('lastCheck')?.at ?? 0;
   const jobs = rankedJobs(profile);
-  // After the very first check everything is new, so marking it would say nothing.
-  const allNew = jobs.every((j) => j.first_seen >= since);
+  // "New" lasts until the next morning, so checking again later in the day doesn't clear it.
+  // After the very first check everything is new, and marking it would say nothing.
+  const first = jobs.reduce((min, j) => Math.min(min, j.first_seen), Infinity);
+  const since = Math.max(Math.min(getSetting('lastCheck')?.at ?? 0, dueTime(Date.now())), first + 1);
   const refOf = (j) => { const ref = j.id.slice(j.company_id.length + 1); return ref.includes('://') || j.via === 'email' ? null : ref; };
   return {
     today: getSetting('today'),
     jobs: groupRepeats(jobs).map(({ reqs, company_id, ad_key: _, gig, ...j }) => {
       const { matched, missing } = explain({ reqs }, have);
       return {
-        ...j, ref: refOf({ ...j, company_id }), backup: backupLink({ ...j, company_id }), site: j.via === 'email' ? company_id : null, open: !!j.open, partial: !!j.partial, isNew: !allNew && j.first_seen >= since,
+        ...j, ref: refOf({ ...j, company_id }), backup: backupLink({ ...j, company_id }), site: j.via === 'email' ? company_id : null, open: !!j.open, partial: !!j.partial, isNew: j.first_seen >= since,
         places: [...new Set([j, ...j.repeats].flatMap((r) => placeTags(r.location, profile.country)))], concerns: concernsAbout({ ...j, gig }, profile, have),
         repeats: j.repeats.map((r) => ({ id: r.id, ref: refOf(r), url: r.url, location: r.location, posted: r.posted, opened_at: r.opened_at })),
         matched, missing: missing.map((m) => ({ name: m, learning: m.split(' or ').some((s) => learning.has(s.toLowerCase())) })),
