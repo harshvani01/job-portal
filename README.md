@@ -50,7 +50,7 @@ Keep the `127.0.0.1` part. The app has no login, so without it anyone on your ne
 
 Some careers sites refuse the app, and LinkedIn, Naukri and Indeed don't allow it. All of them will email you new jobs, so the app reads those emails instead.
 
-It works with Gmail, Yahoo, iCloud, Zoho, Fastmail and other IMAP mailboxes, using an app password that you can cancel at any time. Outlook.com doesn't allow this, but you can forward its alerts to Gmail. Only emails from job sites, or with words like "job alert" in the subject, are opened. The mailbox is opened for reading only, so nothing is changed, sent or marked as read.
+It works with Gmail, Yahoo, iCloud, Zoho, Fastmail and other IMAP mailboxes, using an app password that you can cancel at any time. Outlook.com doesn't allow this, but you can forward its alerts to Gmail. The app looks at who sent your recent emails and their subjects, and opens only those from job sites or with words like "job alert" in the subject. Nothing is changed, sent or marked as read.
 
 ## A resume for each job
 
@@ -58,7 +58,7 @@ With a key from OpenAI, Anthropic, Google Gemini or any service that accepts the
 
 - The AI may only use what your resume and profile say. The app checks every line for numbers, skills and names that aren't there. It puts your own words back, or removes the line, and tells you.
 - That check can't catch every exaggeration, so read the result before you send it.
-- Your name, email, phone number and links aren't sent. The rest of your resume and the ad are, and only when you press the button.
+- Your name, email, phone number and links aren't sent. The rest of your resume and the ad are, and only when you press the button. You can see exactly what will be sent before you do.
 - On Gemini's free plan, Google's reviewers may read what is sent. Use a key with billing turned on.
 
 ## How the score works

@@ -3,7 +3,8 @@ import { answersToCopy, loadSetup, setup } from './setup.js';
 
 // Resumes made for jobs, by job. A job being worked on has the value 'working'.
 const made = new Map();
-let open = null;
+// The panel on screen. A job's panel is built again each time it's picked.
+let current = null;
 
 const asText = (r) => [
   r.name, r.contact.join(' | '),
@@ -33,10 +34,20 @@ function result(j, r, again) {
   ];
 }
 
+/** Shows the exact text an AI would get, so anyone can check that nothing private is in it. */
+function whatIsSent(j, person) {
+  const out = h('div', { class: 'text sent', tabIndex: 0 }, 'Loading...');
+  const load = () => api('GET', `resumes/${encodeURIComponent(j.id)}/sent?person=${encodeURIComponent(person())}`).then((r) => { out.textContent = r.text; }, (e) => { out.textContent = e.message; });
+  return h('details', { ontoggle: (e) => { if (e.target.open) load(); } }, h('summary', {}, 'See exactly what the AI gets'), out);
+}
+
 /** The part of a job's page that makes a resume for it and lists your form answers. */
 export function resumePanel(j) {
   const box = h('div', { class: 'stack' });
-  open = j.id;
+  // Kept while the panel is redrawn, so what was typed isn't lost.
+  let name = null;
+  const nameBox = () => (name ??= h('input', { type: 'text', id: 'person', autocomplete: 'off', value: setup.resume.person }));
+  const person = () => name?.value.trim() || setup.resume.person;
   const draw = () => {
     const r = made.get(j.id);
     const make = (label, style) => h('button', { class: style, onclick: act(async () => {
@@ -44,19 +55,27 @@ export function resumePanel(j) {
       if (!setup.resume) return toast('Choose your resume again first, so the app has its text.', ['Open Profile', () => go('profile')]);
       made.set(j.id, 'working');
       draw();
-      try { made.set(j.id, await api('POST', `resumes/${encodeURIComponent(j.id)}`)); toast(`The resume for ${j.title} is ready.`); } catch (e) { made.set(j.id, r ?? null); toast(e.message); }
-      // Someone may have moved on to another job while this one was being made.
-      if (open === j.id) draw();
+      try {
+        made.set(j.id, await api('POST', `resumes/${encodeURIComponent(j.id)}`, { person: person() }));
+        Object.assign(setup.resume, { person: person(), confirmed: true });
+        toast(`The resume for ${j.title} is ready.`);
+      } catch (e) { made.set(j.id, r ?? null); toast(e.message); }
+      // Someone may have moved on to another job, or left and come back, while this one was being made.
+      if (current.id === j.id) current.draw();
     }) }, label);
     fill(box, h('h3', {}, 'Applying'),
       r === 'working' ? h('p', { class: 'soft', role: 'status' }, 'Adapting your resume to this ad. This can take a minute or two.')
         : r ? result(j, r, make('Make it again', 'quiet'))
           : !setup ? h('p', { class: 'soft' }, 'Loading...')
             : j.partial || j.via === 'email' || j.via === 'linkedin' ? h('p', { class: 'soft' }, "The app doesn't have this ad's text, so it can't adapt your resume to it.")
-              : [h('p', { class: 'soft' }, "An AI can adapt your resume to this ad, using only what's already in it."), h('div', {}, make('Make a resume for this job'))],
+              : [h('p', { class: 'soft' }, "An AI can adapt your resume to this ad, using only what's already in it."),
+                setup.ai.connected && setup.resume && !setup.resume.confirmed && h('div', { class: 'field' }, h('label', { for: 'person' }, 'Your full name, as your resume writes it'), nameBox(), h('p', { class: 'soft' }, "The AI doesn't get your name, email, phone number or links. The app puts them back afterwards.")),
+                h('div', {}, make('Make a resume for this job')),
+                setup.ai.connected && setup.resume && whatIsSent(j, person)],
       setup && answersToCopy());
   };
+  current = { id: j.id, draw };
   draw();
-  Promise.all([setup ?? loadSetup(), made.has(j.id) ? null : api('GET', `resumes/${encodeURIComponent(j.id)}`).then((x) => made.set(j.id, x.made))]).then(draw).catch((e) => toast(e.message));
+  Promise.all([setup ?? loadSetup(), made.has(j.id) ? null : api('GET', `resumes/${encodeURIComponent(j.id)}`).then((x) => { if (!made.has(j.id)) made.set(j.id, x.made); })]).then(draw).catch((e) => toast(e.message));
   return h('section', { class: 'why' }, box);
 }

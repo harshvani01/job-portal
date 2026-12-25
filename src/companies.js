@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { all, one, run, transaction } from './db.js';
-import { getJson, getPage } from './http.js';
+import { NotFoundError, getJson, getPage } from './http.js';
 import { SOURCES, boardFromUrl, boardInPage, careersUrl } from './sources/index.js';
 import { companyKey } from './text.js';
 
@@ -84,7 +84,9 @@ export function matchName(typed) {
   if (known) return { sure: best(known, typed).map((r) => (r.starter || !/\p{Lu}/u.test(typed) || !byKey.has(key) ? r : { ...r, name: typed })), maybe: [] };
   if (key.length < 4) return { sure: [], maybe: [] };
   const loose = rows.filter((r) => LOOSE.test(after(r.name, typed) ?? '') || (r.key.length > 3 && LOOSE.test(after(typed, r.name) ?? '')));
-  if (new Set(loose.map((r) => r.key)).size === 1) return { sure: best(loose, typed), maybe: [] };
+  // Only for well-known names. Among thousands of others, "Pine" isn't Pine Labs and "Navi AI" isn't Navi.
+  const famous = loose.filter((r) => r.starter);
+  if (new Set(famous.map((r) => r.key)).size === 1) return { sure: famous, maybe: [] };
   const longer = rows.filter((r) => /^[^\p{L}\p{N}]/u.test(after(r.name, typed) ?? ''));
   // Short names are too easily confused, so a spelling is only suggested for longer ones.
   const maybe = longer.length ? longer : loose.length ? loose : key.length < 7 ? [] : rows.filter((r) => r.key[0] === key[0] && closeSpelling(key, r.key, key.length > 8 ? 2 : 1));
@@ -116,7 +118,7 @@ export async function companyFromLink(link) {
   return { name: listed?.[0] ?? plain, ...found };
 }
 
-/** Looks for the hiring system on a company's own careers page, guessing the address from its name. */
+/** Looks for the hiring system on a company's own careers page, guessing the address from its name. Null when there is none. */
 export async function findCareersPage(name) {
   const plain = name.toLowerCase().replace(/\([^)]*\)/g, ' ').replace(/&/g, ' and ').replace(/[^a-z0-9 ]+/g, '').replace(/\s+/g, ' ').trim();
   const sites = [...new Set([plain.replaceAll(' ', ''), companyKey(name).replace(/[^a-z0-9]/g, '')])].filter((s) => s.length > 2);
@@ -127,11 +129,17 @@ export async function findCareersPage(name) {
   // These two say whose page it is, so a guessed address can be checked against the name.
   const key = companyKey(name);
   const guess = [...new Set([plain.replaceAll(' ', ''), plain.replaceAll(' ', '-')])].map(encodeURIComponent);
-  const ask = async (board, ats, url, whose) => { try { return companyKey(whose(await getJson(url, { tries: 1, timeout: 10_000 }))) === key ? { ats, board } : null; } catch { return null; } };
-  return (await Promise.all(guess.flatMap((s) => [
+  let answered = false;
+  const ask = async (board, ats, url, whose) => {
+    try { const r = await getJson(url, { tries: 1, timeout: 10_000 }); answered = true; return companyKey(whose(r)) === key ? { ats, board } : null; } catch (e) { answered ||= e instanceof NotFoundError; return null; }
+  };
+  const known = (await Promise.all(guess.flatMap((s) => [
     ask(s, 'greenhouse', `https://boards-api.greenhouse.io/v1/boards/${s}`, (r) => r.name),
     ask(s, 'smartrecruiters', `https://api.smartrecruiters.com/v1/companies/${s}/postings?limit=1`, (r) => r.content[0]?.company?.name),
   ]))).find(Boolean) ?? null;
+  // No answer from either means there's no connection, which says nothing about the company.
+  if (!known && !answered) throw new Error('Could not reach the site');
+  return known;
 }
 
 // ---------- Adding many at once ----------

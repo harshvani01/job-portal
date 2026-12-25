@@ -416,7 +416,7 @@ document.addEventListener('keydown', (e) => {
 // ---------- Companies ----------
 const statusOf = (c) => {
   const mine = c.matches ? h('a', { href: '#jobs', onclick: (e) => { e.preventDefault(); showCompany(c.name); } }, `${plural(c.matches, 'job')} for you`) : null;
-  if (c.byName) return h('p', { class: 'soft' }, mine ?? (c.checked_at ? 'No jobs seen yet' : 'Looking for its careers page'));
+  if (c.byName) return h('p', { class: 'soft' }, mine ?? (c.checked_at ? 'No jobs seen yet' : S.task.running ? 'Looking for its careers page' : 'The next check looks for its careers page'));
   if (!c.status) return h('p', { class: 'soft' }, 'Not checked yet');
   if (c.status === 'ok') return h('p', { class: 'soft' }, mine ?? 'Nothing for you right now', c.note ? `. ${c.note}.` : '');
   return h('p', { class: 'warn' }, c.note);
@@ -441,7 +441,7 @@ function pastedResult() {
     byName.length > 0 && h('p', {}, h('strong', {}, `Followed by name (${byName.length}): `), names(byName), '. ', S.task.running ? "The app is looking for a careers page it can read on each one's website." : 'Any with a readable careers page have moved to the list below.'),
     already.length > 0 && h('p', { class: 'soft' }, `Already on your list (${already.length}): ${names(already)}.`),
     failed.map((x) => h('p', { class: 'warn' }, `${x.typed}: ${x.why}`)),
-    choose.map((c) => h('div', { class: 'row' }, h('span', {}, `Is ${c.typed} one of these?`), c.options.map((o) => h('span', { class: 'chip' }, link(o.url, o.name), h('button', { 'aria-label': `Use ${o.name} for ${c.typed}`, onclick: addAll([o], c.id) }, 'Use'))),
+    choose.filter((c) => S.companies.some((x) => x.id === c.id)).map((c) => h('div', { class: 'row' }, h('span', {}, `Is ${c.typed} one of these?`), c.options.map((o) => h('span', { class: 'chip' }, link(o.url, o.name), h('button', { 'aria-label': `Use ${o.name} for ${c.typed}`, onclick: addAll([o], c.id) }, 'Use'))),
       h('button', { class: 'quiet', onclick: () => { pasted.choose = pasted.choose.filter((x) => x !== c); render(); } }, 'No'))));
 }
 function addForm() {

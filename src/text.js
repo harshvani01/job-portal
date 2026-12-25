@@ -14,18 +14,42 @@ export function decodeEntities(s) {
   });
 }
 
+// Emails can come from anyone, so the patterns below stop at the next "<". Broken HTML then can't make them slow.
+
+/** Removes scripts, styles and the head, whose content isn't text. */
+function withoutHidden(html) {
+  const lower = html.toLowerCase();
+  const unclosed = new Set();
+  let out = '';
+  let from = 0;
+  for (const { 0: tag, 1: name, index } of lower.matchAll(/<(script|style|head)\b/g)) {
+    if (index < from || unclosed.has(name)) continue;
+    const end = lower.indexOf(`</${name}>`, index + tag.length);
+    if (end < 0) { unclosed.add(name); continue; }
+    out += `${html.slice(from, index)} `;
+    from = end + name.length + 3;
+  }
+  return out + html.slice(from);
+}
+
 export function htmlToText(html) {
   if (!html) return '';
   let s = String(html);
   // Greenhouse sends HTML that has itself been HTML-escaped.
-  if (!/<[a-z][^>]*>/i.test(s) && /&lt;[a-z]/i.test(s)) s = decodeEntities(s);
-  s = s
-    .replace(/<(script|style|head)\b[\s\S]*?<\/\1>/gi, ' ')
-    .replace(/<li\b[^>]*>/gi, '\n- ')
-    .replace(/<(br|\/p|\/div|\/li|\/ul|\/ol|\/h[1-6]|\/tr|\/table|p|div|h[1-6]|tr)\b[^>]*>/gi, '\n')
-    .replace(/<[^>]+>/g, ' ');
+  if (!/<[a-z][^<>]*>/i.test(s) && /&lt;[a-z]/i.test(s)) s = decodeEntities(s);
+  s = withoutHidden(s)
+    .replace(/<li\b[^<>]*>/gi, '\n- ')
+    .replace(/<(br|\/p|\/div|\/li|\/ul|\/ol|\/h[1-6]|\/tr|\/table|p|div|h[1-6]|tr)\b[^<>]*>/gi, '\n')
+    .replace(/<[^<>]+>/g, ' ');
   return tidy(decodeEntities(s));
 }
+
+/** Changes each opening link tag in some HTML. `change` gets the link's address and the tag. */
+export const changeLinks = (html, change) => html.replace(/<a\b([^<>]*)>/gi, (tag, inside) => {
+  const m = inside.match(/(?:^|\s)href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"']+))/i);
+  const href = decodeEntities(m?.[1] ?? m?.[2] ?? m?.[3] ?? '').trim();
+  return change(href.length > 4000 ? '' : href, tag);
+});
 
 export function tidy(s) {
   return s

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { all, getSetting, one, run, setSetting } from './db.js';
 import { aiStatus, connectAi, disconnectAi } from './ai.js';
-import { BY_NAME, addCompany, addMany, companyFromLink, dropCompany, searchDirectory, suggestCompanies } from './companies.js';
+import { BY_NAME, addCompany, addMany, dropCompany, suggestCompanies } from './companies.js';
 import { resumeDocx } from './docx.js';
 import { BOARDS, GOOD, checkAll, checkNew, EMPTY_PROFILE, getProfile, importJobs, rankedJobs, rereadPostings, stopTask, task, wideSearch } from './engine.js';
 import { concernsAbout } from './fit.js';
@@ -18,7 +18,7 @@ import { groupRepeats } from './repeats.js';
 import { readResume, resumeText, suggestDomains, suggestTitles } from './resume.js';
 import { DOMAINS, normalizeSkill, skillSet } from './skills.js';
 import { backupLink, careersUrl } from './sources/index.js';
-import { madeResume, makeResume, resumeFileName } from './tailor.js';
+import { guessName, hasName, madeResume, makeResume, prepare, resumeFileName } from './tailor.js';
 import { companyKey } from './text.js';
 import { getDaily, isDue, seenToday, tick, updateToday } from './today.js';
 import { ON_WINDOWS, notify, setStartsWithWindows, startsWithWindows } from './windows.js';
@@ -79,7 +79,8 @@ async function settings() {
   const { unreadable = false, resume = null, answers = [] } = await loadPrivate();
   return {
     daily: getDaily(), windows: ON_WINDOWS && HAS_BROWSER, startup: startsWithWindows(), encrypted: ENCRYPTED, unreadable,
-    ai: await aiStatus(), mail: await mailStatus(), answers, resume: resume && { name: resume.name, at: resume.at },
+    ai: await aiStatus(), mail: await mailStatus(), answers,
+    resume: resume && { name: resume.name, at: resume.at, person: resume.person ?? guessName(resume.text), confirmed: !!resume.person },
   };
 }
 
@@ -119,11 +120,11 @@ function skillReport(url) {
 let newWaiting = false;
 function start(work) {
   need(!task.running, 'A check is already running');
-  work().then(() => updateToday()).catch((e) => { task.error = e.message; }).finally(() => { if (newWaiting) { newWaiting = false; start(checkNew); } });
+  work().then(() => updateToday()).catch((e) => { task.error = e.message; }).finally(startWaiting);
 }
+const startWaiting = () => { if (newWaiting && !task.running) { newWaiting = false; start(checkNew); } };
 /** Checks companies that were just added, now or as soon as the running check is over. */
 const startNew = () => { if (task.running) newWaiting = true; else start(checkNew); };
-const fullCheck = async () => checkAll({ also: await mailToCheck() });
 
 async function api(req, url) {
   const route = `${req.method} ${url.pathname}`;
@@ -139,7 +140,7 @@ async function api(req, url) {
       // A profile that's already filled in may have been edited by hand, so a newer resume only adds skills to it.
       const next = cleanProfile(old.titles.length ? { ...old, skills: [...old.skills, ...draft.skills] } : { ...draft, learning: old.learning, avoid: old.avoid, blocked: old.blocked, locations: old.locations.length ? old.locations : draft.locations, remote: old.remote });
       setSetting('profile', next);
-      await setPrivate('resume', { name: name.slice(0, 200), at: Date.now(), text });
+      await setPrivate('resume', (last) => ({ name: name.slice(0, 200), at: Date.now(), text, ...(last?.person && hasName(text, last.person) && { person: last.person }) }));
       return { state: state(), added: old.titles.length ? next.skills.filter((x) => !old.skills.includes(x)) : null };
     }
     case 'PUT /api/profile': {
@@ -166,7 +167,6 @@ async function api(req, url) {
       if (result.added.length || result.byName.length) startNew();
       return { ...result, state: state() };
     }
-    case 'GET /api/companies/:id': return searchDirectory(url.searchParams.get('q') ?? '');
     case 'DELETE /api/companies/:id': dropCompany(id); return state();
     case 'PUT /api/boards': {
       const b = await json(req);
@@ -174,7 +174,8 @@ async function api(req, url) {
       setSetting('boards', { himalayas: b.himalayas !== false, adzuna: b.adzuna === true });
       return state();
     }
-    case 'POST /api/check': start(fullCheck); return task;
+    // Asked for first, so that the check is already running when the page gets its answer.
+    case 'POST /api/check': { const also = await mailToCheck(); start(() => checkAll({ also })); return task; }
     case 'POST /api/wide': start(wideSearch); return task;
     case 'POST /api/stop': stopTask(); return task;
     case 'GET /api/jobs': return jobList();
@@ -220,12 +221,14 @@ async function api(req, url) {
     case 'POST /api/resumes/:id': {
       const job = one('SELECT id, title, company, description FROM jobs WHERE id = ?', id);
       need(job, 'That job is no longer stored');
-      return told(makeResume(job, getProfile()));
+      return told(makeResume(job, getProfile(), (await json(req)).person));
     }
     case 'GET /api/resumes/:id': {
       const made = await madeResume(id);
-      if (url.pathname.split('/')[4] !== 'file') return { made };
-      const job = one('SELECT title, company FROM jobs WHERE id = ?', id);
+      const part = url.pathname.split('/')[4];
+      if (!part) return { made };
+      const job = one('SELECT title, company, description FROM jobs WHERE id = ?', id);
+      if (part === 'sent') { need(job, 'That job is no longer stored'); return { text: (await told(prepare(job, getProfile(), url.searchParams.get('person') ?? undefined))).request }; }
       need(made && job, 'Make the resume first');
       return new Download(resumeFileName(made, job), resumeDocx(made), 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
     }
@@ -293,11 +296,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     const address = `http://localhost:${server.address().port}`;
     console.log(`Job fetcher is running at ${address}\nPress Ctrl+C to stop it.`);
     openPage(address);
-    if (!getSetting('lastCheck')) return;
     // When a check is due the list is made after it, so that new arrivals come first.
-    if (!isDue()) updateToday();
+    if (getSetting('lastCheck') && !isDue()) updateToday();
     // Looks every minute whether the day's check is due, so it also catches up after sleep.
-    const look = async () => tick({ also: await mailToCheck(), done: async (list) => { if (getDaily().notify && ON_WINDOWS && HAS_BROWSER && list.length) await notifyToday(list, `localhost:${server.address().port}`); } }).catch((e) => console.error(e.message));
+    const look = async () => tick({ also: await mailToCheck(), done: async (list) => { if (getDaily().notify && ON_WINDOWS && HAS_BROWSER && list.length) await notifyToday(list, `localhost:${server.address().port}`); } }).catch((e) => console.error(e.message)).finally(startWaiting);
     setInterval(look, 60_000);
     look();
   });

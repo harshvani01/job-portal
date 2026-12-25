@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, beforeEach, test } from 'node:test';
@@ -8,13 +8,13 @@ const dir = mkdtempSync(path.join(tmpdir(), 'job-fetcher-'));
 process.env.JOB_FETCHER_DATA = dir;
 const db = await import('../src/db.js');
 const { connectAi } = await import('../src/ai.js');
-const { readJobEmail } = await import('../src/alerts.js');
+const { looksLikeAlert, readJobEmail } = await import('../src/alerts.js');
 const { importJobs, rankedJobs } = await import('../src/engine.js');
-const { connectMailbox } = await import('../src/mail.js');
+const { connectMailbox, connectionTo } = await import('../src/mail.js');
 const { setPrivate } = await import('../src/private.js');
 const { resumeText } = await import('../src/resume.js');
 const { createServer } = await import('../src/server.js');
-const { checkAnswer, makeResume, splitResume } = await import('../src/tailor.js');
+const { checkAnswer, guessName, makeResume, splitResume } = await import('../src/tailor.js');
 const { ON_WINDOWS } = await import('../src/windows.js');
 const realFetch = globalThis.fetch;
 after(() => { globalThis.fetch = realFetch; db.close(); rmSync(dir, { recursive: true, force: true }); });
@@ -51,6 +51,35 @@ test("reads companies' own alert emails, and leaves other emails alone", () => {
   assert.deepEqual(mail('Someone', 'x@example.com', 'New jobs', '<a href="javascript:alert(1)">Software Engineer</a><p>Acme</p>').jobs, []);
 });
 
+test('keeps jobs whose company or title looks like something else', () => {
+  const card = (company, place) => `<a href="https://in.indeed.com/rc/clk?jk=${company.length}bcdef0123">Software Engineer</a><p>${company}</p><p>${place}</p>`;
+  const { jobs } = mail('Indeed', 'donotreply@jobalert.indeed.com', 'Application developer: 3 new jobs', card('Texas Instruments', 'Bengaluru, Karnataka') + card('London Stock Exchange Group', 'Hybrid work in Hyderabad, Telangana') + '<a href="https://in.indeed.com/viewjob?jk=ffff000011112222">Backend Engineer</a><p>Boston Scientific - Gurugram, Haryana</p>');
+  assert.deepEqual(jobs.map((j) => [j.company, j.location]), [['Texas Instruments', 'Bengaluru, Karnataka'], ['London Stock Exchange Group', 'Hybrid work in Hyderabad, Telangana'], ['Boston Scientific', 'Gurugram, Haryana']]);
+  assert.equal(mail('Cisco Careers', 'careers@cisco.com', 'Your job alert', '<a href="https://click.cisco.com/1">Software Engineer</a><p>Whitefield, Bengaluru</p>').jobs[0].location, 'Whitefield, Bengaluru');
+  for (const subject of ['Your application to Software Engineer at Acme', 'Harsh, your application was sent to Acme', 'Application received', 'Thank you for applying to Acme', 'Interview invitation']) assert.equal(mail('Indeed', 'donotreply@indeed.com', subject, card('Acme', 'Pune')).jobs.length, 0, subject);
+});
+
+test('a broken or hostile email is read quickly, and nothing in it stops the app', () => {
+  const stray = mail('NVIDIA', 'nvidia@myworkday.com', 'New jobs', '<a href="https://nvidia.wd5.myworkdayjobs.com/en-US/Site/job/Pune/Software-Engineer-100%-Remote_JR7">View</a>');
+  assert.equal(stray.jobs.length, 1, 'a stray percent sign in a link is not an error');
+  const from = performance.now();
+  for (const piece of ['<a ', '<', '<style ', '<li ']) for (const address of ['careers@acme.com', 'jobalerts-noreply@linkedin.com']) mail('Acme Careers', address, 'Job alert', piece.repeat(300_000 / piece.length));
+  assert.ok(performance.now() - from < 5000);
+});
+
+test('opens only emails that look like job alerts', () => {
+  const opens = (address, subject = 'Hello') => looksLikeAlert({ address, subject });
+  for (const [from, subject] of [['jobalerts-noreply@linkedin.com'], ['jobs-listings@linkedin.com'], ['naukrialerts@naukri.com'], ['donotreply@jobalert.indeed.com'], ['cisco@myworkday.com'], ['careers@mail.acme.com', 'Your Job Alert: 3 new matches'], ['careers-noreply@google.com', 'New jobs for you'], ['x@acme.com', 'New roles at Acme']]) assert.ok(opens(from, subject), from);
+  for (const [from, subject] of [['messages-noreply@linkedin.com', 'Asha sent you a message'], ['invitations@linkedin.com'], ['friend@gmail.com', 'About your job'], ['bank@example.com', 'Your new statement'], ['news@moonshine.com'], ['']]) assert.ok(!opens(from, subject), from);
+});
+
+test('a mailbox password is only ever sent encrypted, except to this computer', () => {
+  const how = (host) => { const { secure, doSTARTTLS, tls } = connectionTo(host); return [secure, doSTARTTLS, tls.rejectUnauthorized]; };
+  assert.deepEqual(how('imap.gmail.com'), [true, undefined, true], 'encrypted from the start; asking for STARTTLS as well is an error');
+  assert.deepEqual(how('mail.example.com:143'), [false, true, true], 'STARTTLS is required');
+  assert.deepEqual(how('127.0.0.1:1143'), [false, undefined, false]);
+});
+
 test('adds emailed jobs that suit you, once', () => {
   const jobs = [
     { site: 'naukri', id: '1', title: 'Senior Software Engineer', company: 'Flipkart', location: 'Bengaluru', url: 'https://www.naukri.com/job-listings-1', years: 5 },
@@ -67,6 +96,26 @@ test('explains why a mailbox cannot be connected', async () => {
   await assert.rejects(connectMailbox({ user: 'me@outlook.com', password: 'x' }), /Outlook\.com no longer/);
   await assert.rejects(connectMailbox({ user: 'me@example.in', password: 'x' }), /mail server/);
   await assert.rejects(connectMailbox({ user: 'me', password: 'x' }), /full email address/);
+});
+
+test('stored details that cannot be opened are tried again, and never overwritten', async () => {
+  const file = path.join(dir, 'private.json');
+  await setPrivate('answers', [{ q: 'Notice period', a: '30 days' }]);
+  const good = readFileSync(file);
+  writeFileSync(file, '{"locked":"AAAA"}');
+  // A copy of the module that hasn't read the file yet, as after a restart.
+  const { getPrivate, loadPrivate, setPrivate: save } = await import('../src/private.js?restarted');
+  assert.equal((await loadPrivate()).unreadable, true);
+  writeFileSync(file, good);
+  assert.equal((await getPrivate('answers'))[0].a, '30 days', 'a failure is not remembered');
+  await Promise.all([save('ai', { key: 'k' }), save('answers', (old) => [...old, { q: 'Phone', a: '1' }])]);
+  assert.equal((await getPrivate('answers')).length, 2);
+
+  writeFileSync(file, '{"locked":"AAAA"}');
+  const again = await import('../src/private.js?restarted-again');
+  await again.setPrivate('answers', []);
+  assert.equal(readdirSync(dir).filter((f) => f.startsWith('private.json.old-')).length, 1, 'the file that could not be opened is kept');
+  rmSync(file);
 });
 
 const RESUME = `Priya Sample
@@ -87,8 +136,30 @@ test('keeps private details out of what an AI is sent, and puts them back afterw
   assert.deepEqual([r.name, r.contact], ['Priya Sample', ['Bengaluru, India', 'priya@example.com', '+91 90000 00000']]);
   assert.doesNotMatch(r.blocks.join('\n'), /Priya|example\.com|90000|priya\.example/);
   assert.ok(r.blocks.some((b) => b.endsWith('rolls changes out region by region.')), 'lines broken by a PDF are joined');
-  const back = checkAnswer({ summary: { text: '[private-1] builds distributed systems.', from: [2] }, sections: [{ title: 'Experience', entries: [] }] }, { ...r, skills: [] });
-  assert.equal(back.sections[0].entries[0].text, 'Priya Sample builds distributed systems.');
+  const about = r.blocks.find((b) => b.includes('builds'));
+  const back = checkAnswer({ summary: { text: about, from: [2] }, sections: [{ title: 'Experience', entries: [] }] }, { ...r, skills: [] });
+  assert.equal(back.sections[0].entries[0].text, 'Priya Sample builds distributed systems. Writing at https://priya.example/blog');
+});
+
+test('finds and hides a name and links in any layout', () => {
+  const rest = RESUME.slice(RESUME.indexOf('EXPERIENCE'));
+  const layouts = {
+    'a title page': `CURRICULUM VITAE\nPriya Sample\npriya@example.com\nSUMMARY\nBuilds systems.\n${rest}`,
+    'capitals above, a signature below': `PRIYA SAMPLE\npriya@example.com\nSUMMARY\nBuilds systems.\n${rest}\nDECLARATION\nI declare this is true. (Priya Sample)`,
+    'spaced letters': `P R I Y A  S A M P L E\npriya@example.com\nSUMMARY\nPriya builds systems.\n${rest}`,
+    'a side column first': `CONTACT\n+91 90000 00000\npriya@example.com\nlinkedin.com/in/priya-sample-9\nSKILLS\nGo\nPRIYA SAMPLE\n${rest}`,
+    'links without https': `Priya Sample | priyasample.dev\nSUMMARY\nWrites on medium.com/@priyasample. LeetCode: priya_s9\n${rest}\nFather's Name: Ram Sample\nAddress: 12 MG Road\nIndiranagar, Bengaluru - 560038`,
+  };
+  for (const [name, text] of Object.entries(layouts)) {
+    const r = splitResume(text, 'Priya Sample');
+    const sent = r.blocks.join('\n');
+    assert.doesNotMatch(sent, /priya|sample\b|90000|example\.com|@|MG Road|560038/i, name);
+    assert.match(sent, /400 clusters/, name);
+    for (const b of r.blocks) assert.ok(text.replace(/\n/g, ' ').includes(b.replace(/\[private-(\d+)\]/g, (m, n) => r.secrets[n - 1])), `${name}: everything comes back`);
+    if (name === 'a side column first') assert.deepEqual(r.contact, ['priya@example.com', '+91 90000 00000', 'linkedin.com/in/priya-sample-9']);
+  }
+  assert.equal(guessName(layouts['a title page']), 'Priya Sample');
+  assert.equal(guessName('SKILLS\nGo, Python\nSenior Software Engineer\nBengaluru, India'), '', 'asks when unsure');
 });
 
 const at = (text) => splitResume(RESUME).blocks.findIndex((b) => b.includes(text)) + 1;
@@ -110,6 +181,12 @@ test('nothing an AI invents reaches the resume', () => {
   assert.match(all, /manage 400 clusters/, 'the original wording is used instead');
   assert.equal(r.fixed.length, 3);
   assert.deepEqual([r.gaps, r.left], [['Kafka'], []], 'a skill the resume has is not a gap');
+  const headings = answer([{ text: 'Built Kubernetes operators in Go.', from }]);
+  headings.sections[0].entries = [{ heading: 'Machine Learning', text: 'Go', from: [4] }, { heading: 'Cloud (AWS, Terraform)', dates: '10 years', text: 'Kubernetes', from: [4] }, { heading: 'Developer Tools', text: 'Prometheus', from: [4] }];
+  headings.sections.push({ title: '12 Years of AWS', entries: [{ heading: '', text: 'Cut response time by 40%.', from: [at('40%')] }] });
+  const checked = checkAnswer(headings, parts);
+  assert.doesNotMatch(JSON.stringify(checked.sections), /Machine|AWS|Terraform|10 years|12 Years/, 'headings are checked too');
+  assert.match(JSON.stringify(checked.sections), /Developer Tools/, 'but ordinary ones are kept');
   const honest = checkAnswer(answer([{ text: 'Built Kubernetes operators in Go that manage 400 clusters on Oracle Cloud.', from }]), parts);
   assert.equal(honest.fixed.length, 1, 'only Kafka: a skill confirmed in the profile is allowed');
   const short = answer([]);
@@ -133,15 +210,19 @@ test('makes a Word resume for a job through the page, without revealing the key'
   db.saveJob({ id, companyId: 'greenhouse:acme', company: 'Acme', title: 'Senior Software Engineer', location: 'India', url: 'https://example.com', description: 'We need Kubernetes and Kafka. '.repeat(20), reqs: [], via: 'careers', now: Date.now() });
   await connectAi({ service: 'openai', key: ' secret-key-1 ' });
   const job = db.one('SELECT * FROM jobs WHERE id = ?', id);
-  assert.equal((await makeResume(job, { skills: [] })).model, 'gpt-6.2-sol', 'a text model is picked');
+  const me = db.getSetting('profile');
+  await assert.rejects(makeResume(job, me), /Enter your full name/);
+  await assert.rejects(makeResume(job, me, 'Pria Sampel'), /isn't in your resume/);
+  assert.ok(!asked.some(([url]) => url.includes('completions')), 'nothing is sent before the name is known');
+  assert.equal((await makeResume(job, me, 'Priya Sample')).model, 'gpt-6.2-sol', 'a text model is picked');
   assert.equal(asked.at(-1)[1].authorization, 'Bearer secret-key-1');
   assert.doesNotMatch(asked.at(-1)[2], /Priya|90000|example\.com/);
 
   await connectAi({ service: 'claude', key: 'secret-key-2' });
-  await makeResume(job, { skills: [] });
+  await makeResume(job, me);
   assert.deepEqual([asked.at(-1)[0], asked.at(-1)[1]['x-api-key']], ['https://api.anthropic.com/v1/messages', 'secret-key-2']);
   service = 'limit';
-  await assert.rejects(makeResume(job, { skills: [] }), /reached your limit.*Quota exceeded/);
+  await assert.rejects(makeResume(job, me), /reached your limit.*Quota exceeded/);
   await assert.rejects(connectAi({ service: 'other', key: 'k', base: 'http://example.com/v1' }), /https/);
 
   const server = createServer();
@@ -153,6 +234,8 @@ test('makes a Word resume for a job through the page, without revealing the key'
     const text = await resumeText('made.docx', Buffer.from(await file.arrayBuffer()));
     assert.match(text, /^Priya Sample\nBengaluru, India \| priya@example\.com/);
     assert.match(text, /400 clusters/);
+    const { text: sent } = await (await realFetch(`${base}/resumes/${encodeURIComponent(id)}/sent`)).json();
+    assert.ok(asked.some(([, , body]) => body && JSON.parse(body).messages.some((m) => m.content === sent)), 'the page shows exactly what was sent');
     const shown = await (await realFetch(`${base}/settings`)).text();
     assert.ok(shown.includes('Anthropic Claude') && !shown.includes('secret-key'));
   } finally { server.close(); }

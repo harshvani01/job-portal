@@ -1,18 +1,20 @@
 import { createHash } from 'node:crypto';
 import { readAlert } from './linkedin.js';
-import { placesIn } from './places.js';
-import { companyKey, decodeEntities, htmlToText, slug } from './text.js';
+import { isPlace, placesIn } from './places.js';
+import { changeLinks, companyKey, htmlToText, slug } from './text.js';
 
 const SITES = [
   ['linkedin', 'LinkedIn'], ['naukri', 'Naukri'], ['indeed', 'Indeed'], ['glassdoor', 'Glassdoor'], ['foundit', 'Foundit'], ['instahyre', 'Instahyre'], ['cutshort', 'Cutshort'],
   ['hirist', 'Hirist'], ['iimjobs', 'iimjobs'], ['wellfound', 'Wellfound'], ['timesjobs', 'TimesJobs'], ['shine', 'Shine'], ['internshala', 'Internshala'], ['ziprecruiter', 'ZipRecruiter'],
 ];
-/** What the mailbox is searched for. Nothing else is opened. */
-export const LOOK_FOR = {
-  from: ['jobalerts-noreply@linkedin.com', 'jobs-noreply@linkedin.com', 'jobs-listings@linkedin.com', '@myworkday.com',
-    'naukri.com', 'indeed.com', 'glassdoor.com', 'foundit.in', 'instahyre.com', 'cutshort.io', 'hirist.', 'iimjobs.com', 'wellfound.com', 'timesjobs.com', '@shine.com', '.shine.com', 'internshala.com', 'ziprecruiter.'],
-  subject: ['job alert', 'jobs alert', 'new jobs', 'matching jobs', 'jobs matching', 'recommended jobs', 'job recommendations', 'jobs for you', 'job opportunities'],
-};
+const siteOf = (address) => SITES.find(([id]) => address.toLowerCase().split('@')[1]?.split('.').includes(id)) ?? [];
+const ABOUT_JOBS = /\bjobs? alerts?\b|\bnew (?:jobs?|openings|roles|positions)\b|\b(?:matching|recommended) (?:jobs|roles)\b|\b(?:jobs|roles|openings) (?:matching|that match|for you)\b|\bjob (?:recommendations|opportunities|openings)\b/i;
+/** Whether an email looks like a job alert, going by its sender and subject. No other email is opened. */
+export function looksLikeAlert({ address, subject }) {
+  const [site] = siteOf(address);
+  // LinkedIn also sends messages and invitations, each kind from its own address.
+  return (!!site && site !== 'linkedin') || /^job[\w-]*@linkedin\.com$|[@.]myworkday\.com$/i.test(address) || ABOUT_JOBS.test(subject);
+}
 
 const KIND = /\b(?:engineer|developer|programmer|architect|scientist|analyst|manager|administrator|consultant|designer|specialist|researcher|sde|swe|sdet|mts|devops|sre)\b/i;
 const BUTTON = /^(?:view|see|apply|save|show|browse|explore|search|manage|edit|update|unsubscribe|share|open|click|learn|more|get|why|how|your)\b/i;
@@ -21,22 +23,25 @@ const isTitle = (s) => s.length > 5 && s.length <= 140 && KIND.test(s) && !BUTTO
 
 const NOISE = /^(?:apply|view|see|save|easily apply|easy apply|quick apply|new|hot|urgent|actively|promoted|sponsored|responsive|early applicant|be an early|posted|req(?:uisition)?\b|job id|full[- ]?time|part[- ]?time|permanent|contract)\b|^[^\p{L}]*$|\breviews?\b|₹|[$€£]\s?\d|\b(?:lpa|lacs?|lakhs?)\b|\bper (?:year|month|hour|annum)\b|not disclosed|\bago\b|^(?:today|yesterday|just posted)$/iu;
 const YEARS = /(?<!\d)(\d{1,2})\s*(?:-|–|to)\s*\d{1,2}\s*(?:yrs?|years?)\b|(?<!\d)(\d{1,2})\s*\+\s*(?:yrs?|years?)\b/i;
-const isPlace = (s) => s.length < 120 && (placesIn(s).length > 0 || /^(?:remote|hybrid|work from home|anywhere)\b/i.test(s) || /\((?:remote|hybrid|on-?site)\)\s*$/i.test(s));
 
-/** The company, place and years written around a job's title. */
-function around(lines) {
-  const out = { company: '', location: '', years: null };
-  for (const line of lines) for (const part of line.split(/\s*[·•|]\s*|\s{3,}/).flatMap((p) => { const m = p.match(/^(.+?)\s+[-–]\s+(.+)$/); return m && isPlace(m[2]) && !isPlace(m[1]) ? [m[1], m[2]] : [p]; })) {
+/** The company, place and years written around a job's title. `company` is given when it's already known. */
+function around(lines, company = '') {
+  const out = { company, location: '', years: null };
+  for (const line of lines) for (const part of line.slice(0, 400).split(/\s*[·•|]\s*/)) {
     const s = part.trim();
     const years = s.match(YEARS);
     if (years) out.years ??= Number(years[1] ?? years[2]);
     if (!s || years || NOISE.test(s)) continue;
-    if (isPlace(s)) out.location ||= s; else if (s.length <= 80) out.company ||= s;
+    // "Globex - Pune" and "Globex, Pune" name both. After a company, "Whitefield, Bengaluru" can only be a place.
+    const both = s.match(/^(.+?)(?:\s+[-–]\s+|,\s*)(.+)$/);
+    if (isPlace(s)) out.location ||= s;
+    else if (both && isPlace(both[2])) { if (out.company) out.location ||= s; else { out.company = both[1]; out.location ||= both[2]; } } else if (s.length <= 80) out.company ||= s;
   }
   return out;
 }
 
-const spaced = (s) => decodeURIComponent(s).replace(/[-_]+/g, ' ').trim();
+const decoded = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
+const spaced = (s) => decoded(s).replace(/[-_]+/g, ' ').trim();
 const capital = (s) => s.replace(/\b\p{L}/gu, (c) => c.toUpperCase());
 
 // Each reads what it can from the address of a job: an id, a tidy link, and any details the address spells out.
@@ -53,17 +58,14 @@ const ADDRESSES = [
   [/(https:\/\/([\w-]+)\.wd\d+\.myworkdayjobs\.com\/[^\s"?#]*?\/job\/(?:([^/\s"?#]+)\/)?([^/\s"?#]+)_([\w-]+))/i, ([, url, tenant, place, words, id]) => ({ site: 'workday', id: `${tenant}-${id}`, url, title: spaced(words), location: place ? spaced(place) : '', tenant })],
 ];
 function readAddress(href, title) {
-  let plain = href;
-  try { plain = decodeURIComponent(href); } catch { /* Not encoded. */ }
-  for (const text of [href, plain]) for (const [pattern, read] of ADDRESSES) { const m = text.match(pattern); if (m) return read(m, title); }
+  for (const text of [href, decoded(href)]) for (const [pattern, read] of ADDRESSES) { const m = text.match(pattern); if (m) return read(m, title); }
   return null;
 }
 
 /** Each link in an email, with the text inside it and the text that follows. */
 function linksIn(html) {
   const hrefs = [];
-  const marked = html
-    .replace(/<a\b[^>]*?\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*>/gi, (_, a, b) => { hrefs.push(decodeEntities(a ?? b).trim()); return `<p>@@A${hrefs.length - 1}@@</p>`; })
+  const marked = changeLinks(html, (href, tag) => { if (!href) return tag; hrefs.push(href); return `<p>@@A${hrefs.length - 1}@@</p>`; })
     .replace(/<\/a>/gi, '<p>@@Z@@</p>').replace(/<\/(?:td|th|span|b|strong)>/gi, '$&<br>');
   const links = [];
   let before = [];
@@ -91,19 +93,23 @@ function senderCompany({ name = '', address = '' }, watched) {
   return onWorkday || OWN_MAIL.test(name) || /careers|talent|recruit/i.test(address) ? plain || capital(onWorkday ? user : main) : null;
 }
 
+// These look the same as alerts, but are about jobs you've already dealt with. "Application developer" is a job title.
+const ALREADY_APPLIED = /\byour application\b|\bapplications? (?:to|for|was|has|received|submitted|sent|viewed|update|status|confirm\w*)\b|^indeed application\b|\bthank(?:s| you) for (?:applying|your)\b|\byou(?:'ve| have)? applied\b|\byour interview\b|\binterview (?:invit\w*|request|schedul\w*|confirm\w*|reminder|with)\b|\bviewed your\b/i;
+
 /**
  * Jobs in one alert email from a job site or a company's careers site.
  * `watched` holds the names of companies being followed. Returns { source, jobs }.
  */
 export function readJobEmail({ from = {}, subject = '', html = '', text = '', date = null }, watched = []) {
-  const domain = String(from.address ?? '').toLowerCase().split('@')[1] ?? '';
-  const [site, siteName] = SITES.find(([id]) => domain.split('.').includes(id)) ?? [];
-  // These look the same as alerts but are about jobs you've already dealt with.
-  if (/\bapplication\b|\byou applied\b|\binterview\b|\bviewed your\b/i.test(subject)) return { source: siteName ?? from.name ?? domain, jobs: [] };
+  const address = String(from.address ?? '');
+  const domain = address.toLowerCase().split('@')[1] ?? '';
+  const [site, siteName] = siteOf(address);
+  if (ALREADY_APPLIED.test(subject)) return { source: siteName ?? from.name ?? domain, jobs: [] };
   const posted = date ? new Date(date).getTime() : null;
-  if (site === 'linkedin') return { source: siteName, jobs: readAlert(html || text).map((j) => ({ ...j, site, posted })) };
+  if (site === 'linkedin') return { source: siteName, jobs: readAlert(String(html || text || '').slice(0, 1_000_000)).map((j) => ({ ...j, site, posted })) };
 
   const owner = site ? null : senderCompany(from, watched);
+  html = String(html || '').slice(0, 1_000_000);
   const jobs = new Map();
   for (const l of linksIn(html)) {
     if (!/^https?:/i.test(l.href)) continue;
@@ -111,7 +117,7 @@ export function readJobEmail({ from = {}, subject = '', html = '', text = '', da
     const known = readAddress(l.href, words ?? '');
     const title = words ?? (known?.title && isTitle(known.title) ? known.title : null);
     if (!title) continue;
-    const near = around([...l.text.filter((t) => t !== words), ...l.after]);
+    const near = around([...l.text.filter((t) => t !== words), ...l.after], owner ?? '');
     // Naukri's address names the company, so nearby text only counts when it agrees.
     const written = known?.words && !known.words.includes(slug(near.company)) ? '' : near.company;
     const company = owner ?? (known?.tenant ? watched.find((c) => companyKey(c) === companyKey(known.tenant)) ?? capital(known.tenant) : written || known?.company || around(l.before.slice(-1)).company || (known && 'Company not shown'));

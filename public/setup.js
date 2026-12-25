@@ -17,7 +17,7 @@ const kept = () => (setup.encrypted ? 'encrypted on this computer, for your Wind
 // ---------- Settings ----------
 export function settingsView() {
   return [
-    setup?.unreadable && h('p', { class: 'warn' }, 'Your saved key, mailbox, resume and answers were locked by another Windows account or computer, so they can\'t be opened here. Please enter them again.'),
+    setup?.unreadable && h('p', { class: 'warn' }, "Your saved key, mailbox, resume and answers can't be opened. If this computer is just busy, reload this page in a minute. If they come from another Windows account or computer, enter them again."),
     section((redraw) => {
       const { daily } = setup;
       const save = (more) => act(async () => { await change('PUT', 'daily', { ...daily, ...more }); toast('Saved.'); redraw(); })();
@@ -34,7 +34,7 @@ export function settingsView() {
     }),
     section((redraw) => {
       const { connected, services } = setup.ai;
-      const about = h('p', { class: 'soft' }, 'An AI can adapt your resume to a job when you press the button on that job. It gets your resume and the ad, but not your name, email, phone number or links.');
+      const about = h('p', { class: 'soft' }, 'An AI can adapt your resume to a job when you press the button on that job. It gets your resume and the ad, but not your name, email, phone number or links. The job shows you exactly what it gets.');
       if (connected) return [
         h('h2', {}, 'AI for your resume'),
         h('div', { class: 'panel pad' }, about,
@@ -93,7 +93,7 @@ function mailbox(redraw) {
         h('li', {}, 'Paste it here. Your normal password will not work.')),
       h('div', { class: 'row' }, h('div', { class: 'field grow' }, h('label', { for: 'mail-user' }, 'Email address'), user), h('div', { class: 'field grow' }, h('label', { for: 'mail-password' }, 'App password'), password)),
       h('details', {}, h('summary', {}, 'Not using Gmail?'), h('p', { class: 'soft' }, 'Yahoo, iCloud, Zoho and Fastmail work with their own app passwords. For any other provider, enter its IMAP server. Outlook.com does not allow this.'), h('div', { class: 'field' }, h('label', { for: 'mail-host' }, 'Mail server'), host)),
-      h('p', { class: 'soft' }, `Only emails from job sites, or with words like "job alert" in the subject, are opened. Nothing is changed, sent or marked as read. The password is kept ${kept()}.`),
+      h('p', { class: 'soft' }, `The app looks at who sent your recent emails and their subjects, and opens only those from job sites or with words like "job alert" in the subject. Nothing is changed, sent or marked as read. The password is kept ${kept()}.`),
       h('div', {}, h('button', { class: 'primary' }, 'Connect'))),
   ];
 }
@@ -134,13 +134,13 @@ const USUAL = ['Notice period', 'Current pay', 'Expected pay', 'Total experience
 export function answersForm() {
   return section((redraw) => {
     const rows = [...setup.answers, ...USUAL.filter((q) => !setup.answers.some((x) => x.q === q)).map((q) => ({ q, a: '' }))];
-    const save = (list) => act(async () => { await change('PUT', 'answers', { answers: list.filter((x) => x.a.trim()) }); })();
+    const save = act(async () => { await change('PUT', 'answers', { answers: rows.filter((x) => x.a.trim()) }); toast('Saved.'); });
     const question = h('input', { type: 'text', id: 'new-question', placeholder: 'Another question' });
     return [
       h('h2', {}, 'Answers for application forms'),
       h('p', { class: 'soft' }, `Forms keep asking the same things. Fill in what you like, then copy each answer from any job. They are kept ${kept()}.`),
       h('div', { class: 'panel pad answers' },
-        rows.map((x, i) => [h('label', { for: `answer-${i}` }, x.q), h('input', { type: 'text', id: `answer-${i}`, value: x.a, autocomplete: 'off', onchange: (e) => { rows[i] = { ...x, a: e.target.value }; save(rows).then(() => toast('Saved.')); } })]),
+        rows.map((x, i) => [h('label', { for: `answer-${i}` }, x.q), h('input', { type: 'text', id: `answer-${i}`, value: x.a, autocomplete: 'off', onchange: (e) => { rows[i] = { ...x, a: e.target.value }; save(); } })]),
         h('form', { class: 'row all', onsubmit: (e) => { e.preventDefault(); const q = question.value.trim(); if (!q) return; setup.answers = [...setup.answers.filter((x) => x.q !== q), { q, a: '' }]; redraw(); [...document.querySelectorAll('.answers label')].find((l) => l.textContent === q)?.control?.focus(); } }, h('div', { class: 'grow' }, h('label', { for: 'new-question', class: 'skip' }, 'Another question'), question), h('button', {}, 'Add'))),
     ];
   });

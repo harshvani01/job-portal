@@ -44,11 +44,11 @@ const SPECIALISMS = [
 ];
 
 const named = new Map();
-/** Which specialisms a title names, as positions in the list above. */
-function specialismsIn(title) {
+/** What a title names: specialisms, as positions in the list above, and places. Kept, because jobs are scored again and again. */
+function readTitle(title) {
   let found = named.get(title);
   if (!found) {
-    found = SPECIALISMS.flatMap(([, words], i) => (words.test(title) ? [i] : []));
+    found = { needs: SPECIALISMS.flatMap(([, words], i) => (words.test(title) ? [i] : [])), places: [...new Set(placesIn(title).map((p) => p.place))] };
     if (named.size > 50_000) named.clear();
     named.set(title, found);
   }
@@ -67,18 +67,23 @@ function specialismsHeld(have) {
 }
 
 const TRAINS_AI = /\bAI[- ]train(?:er|ing)\b|train(?:ing)? (?:the )?next[- ]gen\w* (?:of )?AI|\b(?:evaluat|rank|rat|refin)\w*[^.\n]{0,60}\b(?:AI|model)[- ]generated|\bRLHF\b|\bSWE[- ]?bench\b|\bLLM evaluation\b|AI research (?:project|and evaluation)/i;
-const PAID_BY_THE_HOUR = /\bcontract(?:ors?)?\b|\bfreelance|\bhourly\b|\bper (?:hour|task|accepted task)\b|\bpart[- ]time\b|\$\d+[^\n]{0,25}(?:hour|hr)\b/i;
+// Wording about the job itself. "Contract" alone is no sign: ads also mention signed contracts, smart contracts and contractors.
+const PAID_BY_THE_HOUR = /\btype ?: ?(?:[\w-]+ ){0,2}contract|\bindependent contractor|\bcontract(?:or)? (?:role|position|assignment|engagement|rate|basis)\b|\bfreelance|\bpaid hourly\b|\bhourly (?:paid|pay|rate|contract|basis)\b|(?:[$€£₹] ?\d[^\n]{0,25}|\b(?:usd|cad|eur|gbp) ?)(?:\/|\bper |\ban? ) ?(?:hour|hr)\b|\b(?:pay|paid)\b[^.\n]{0,40}\bper (?:accepted )?task\b|\bpart[- ]time (?:role|position|contract|independent)/i;
+const CONTRACT_TITLE = /[-–—|,(] ?contract\b/i;
 /** Short paid tasks that train AI models, which are advertised as ordinary engineering jobs. */
-export const isGig = (title, description) => { const text = `${title}\n${description}`; return TRAINS_AI.test(text) && PAID_BY_THE_HOUR.test(text); };
+export const isGig = (title, description) => {
+  const text = `${title}\n${description}`.replace(/https?:\/\/\S+/g, ' ');
+  return TRAINS_AI.test(text) && (PAID_BY_THE_HOUR.test(text) || CONTRACT_TITLE.test(title));
+};
 
 /** Reasons a job isn't a good match even when its skills fit. Empty for most jobs. */
 export function concernsAbout(job, profile, have) {
   const out = [];
   const mine = specialismsHeld(have);
-  const lacking = specialismsIn(job.title).filter((i) => !mine.has(i) && !profile.titles?.some((t) => SPECIALISMS[i][1].test(t)));
+  const { needs, places } = readTitle(job.title);
+  const lacking = needs.filter((i) => !mine.has(i) && !profile.titles?.some((t) => SPECIALISMS[i][1].test(t)));
   for (const i of lacking) out.push(`The title asks for ${SPECIALISMS[i][0]}, and your skills don't include it`);
   if (job.gig) out.push('Paid by the hour or per task to train AI models');
-  const places = placesIn(job.title).map((p) => p.place);
-  if (places.length && profile.locations?.length && !placeFits({ location: places.join('; ') }, { locations: profile.locations, remote: false })) out.push(`The title says ${[...new Set(places)].join(', ')}`);
+  if (places.length && profile.locations?.length && !placeFits({ location: places.join('; ') }, { locations: profile.locations, remote: false })) out.push(`The title says ${places.join(', ')}`);
   return out;
 }

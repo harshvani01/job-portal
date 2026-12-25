@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { ImapFlow } from 'imapflow';
 import PostalMime from 'postal-mime';
-import { LOOK_FOR, readJobEmail } from './alerts.js';
+import { looksLikeAlert, readJobEmail } from './alerts.js';
 import { all, getSetting, setSetting } from './db.js';
 import { importJobs } from './engine.js';
 import { getPrivate, setPrivate } from './private.js';
@@ -13,20 +13,29 @@ const SERVERS = {
 };
 const serverFor = (address) => { const domain = address.toLowerCase().split('@')[1] ?? ''; return SERVERS[domain] ?? (/^(?:yahoo|ymail|rocketmail)\./.test(domain) ? 'imap.mail.yahoo.com' : null); };
 
+/** How to connect to a mail server, so that a password is never sent unencrypted. */
+export function connectionTo(address) {
+  const [host, port = '993'] = address.split(':');
+  // Only a mail server on this computer, such as Proton Mail Bridge, may use its own certificate or none.
+  const local = /^(?:localhost|127\.0\.0\.1)$/.test(host);
+  const secure = port === '993';
+  return { host, port: Number(port), secure, ...(!secure && !local && { doSTARTTLS: true }), tls: { rejectUnauthorized: !local } };
+}
+
 /** Opens the mailbox for reading only, runs `work`, and always signs out. */
 async function withMailbox({ user, password, host }, work) {
-  const [server, port] = host.split(':');
-  // Only a mail server on this computer, such as Proton Mail Bridge, may use its own certificate or none.
-  const local = /^(?:localhost|127\.0\.0\.1)$/.test(server);
+  const to = connectionTo(host);
   const client = new ImapFlow({
-    host: server, port: Number(port) || 993, secure: !port || port === '993', doSTARTTLS: local ? undefined : true, tls: { rejectUnauthorized: !local }, auth: { user, pass: password }, logger: false,
-    disableAutoIdle: true, connectionTimeout: 20_000, greetingTimeout: 15_000, socketTimeout: 60_000, maxLiteralSize: 25_000_000, clientInfo: { name: 'job-fetcher' },
+    ...to, auth: { user, pass: password }, logger: false, disableAutoIdle: true, clientInfo: { name: 'job-fetcher' },
+    connectionTimeout: 20_000, greetingTimeout: 15_000, socketTimeout: 60_000, maxLiteralSize: 25_000_000,
   });
   client.on('error', () => {});
   try {
     await client.connect();
   } catch (e) {
-    throw new Error(e.authenticationFailed ? `${server} didn't accept this address and password. Most providers need an app password here, not your normal one.` : `Could not reach ${server}. Check the server name and your connection.`);
+    if (e.authenticationFailed) throw new Error(`${to.host} didn't accept this address and password. Most providers need an app password here, not your normal one.`);
+    console.error(`${to.host}: ${e.message}`);
+    throw new Error(`Could not reach ${to.host}. Check the server name and your connection.`);
   }
   try {
     // Gmail's "All Mail" also holds alerts that a filter has moved out of the inbox.
@@ -47,16 +56,25 @@ export async function readMailbox(now = Date.now()) {
   const watched = all('SELECT name FROM companies WHERE watched = 1').map((r) => r.name);
   const read = [];
   await withMailbox(login, async (client) => {
-    const since = new Date(old.at ? old.at - 2 * DAY : now - 14 * DAY);
-    const found = await client.search({ since, or: [...LOOK_FOR.from.map((from) => ({ from })), ...LOOK_FOR.subject.map((subject) => ({ subject }))] }, { uid: true });
+    // Servers disagree on what a search for words finds, so they're only asked for recent emails. Senders and subjects are compared here.
+    const recent = await client.search({ since: new Date(Math.max((old.at ?? 0) - 2 * DAY, now - 14 * DAY)) }, { uid: true });
     const fresh = [];
-    if (found?.length) for await (const m of client.fetch(found.slice(-500), { envelope: true, size: true }, { uid: true })) if (!seen.has(keyOf(m.envelope?.messageId ?? m.uid)) && m.size < 5_000_000) fresh.push(m);
+    if (recent?.length) for await (const { uid, envelope, size } of client.fetch(recent.slice(-5000), { envelope: true, size: true }, { uid: true })) {
+      if (looksLikeAlert({ address: envelope?.from?.[0]?.address ?? '', subject: envelope?.subject ?? '' }) && !seen.has(keyOf(envelope.messageId ?? uid)) && size < 5_000_000) fresh.push({ uid, envelope });
+    }
     for (const { uid, envelope } of fresh.slice(-150)) {
       const { source } = await client.fetchOne(uid, { source: true }, { uid: true });
-      const mail = await PostalMime.parse(source);
-      const { source: site, jobs } = readJobEmail({ from: mail.from, subject: mail.subject, html: mail.html, text: mail.text, date: mail.date }, watched);
-      read.push({ at: new Date(mail.date ?? envelope.date ?? now).getTime() || now, site: String(site).slice(0, 80), subject: String(mail.subject ?? '').slice(0, 160), found: jobs.length, ...importJobs(jobs, { now }) });
-      seen.add(keyOf(envelope?.messageId ?? uid));
+      const about = { at: new Date(envelope.date ?? now).getTime() || now, site: envelope.from?.[0]?.name || envelope.from?.[0]?.address || '', subject: String(envelope.subject ?? '').slice(0, 160) };
+      let result = { found: 0, added: 0, matched: 0, known: 0, skipped: 0 };
+      // One email that can't be read mustn't keep the others from being read, now or later.
+      try {
+        const mail = await PostalMime.parse(source);
+        const { source: site, jobs } = readJobEmail({ from: mail.from, subject: mail.subject, html: mail.html, text: mail.text, date: mail.date }, watched);
+        about.site = site;
+        result = importJobs(jobs, { now });
+      } catch (e) { console.error(`An alert email couldn't be read: ${e.message}`); }
+      read.push({ ...about, site: String(about.site).slice(0, 80), ...result });
+      seen.add(keyOf(envelope.messageId ?? uid));
     }
   });
   const sum = (key) => read.reduce((n, m) => n + m[key], 0);

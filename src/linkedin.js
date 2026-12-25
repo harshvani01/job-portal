@@ -1,4 +1,4 @@
-import { decodeEntities, htmlToText, tidy } from './text.js';
+import { changeLinks, htmlToText, tidy } from './text.js';
 
 const JOB_LINK = /linkedin\.com(?:\/|%2F)(?:comm(?:\/|%2F))?jobs(?:\/|%2F)(?:view(?:\/|%2F)(?:[^/?"'\s<>]*?-)?|[^\s"'<>]*?currentJobId(?:=|%3D))(\d{6,})/i;
 const NOISE = /^(?:view job|see all jobs|apply\b|easy apply|actively (?:recruiting|hiring)|this company is|promoted|be an early applicant|\d+ (?:connections?|school alumni|company alumni|applicants?)|new$|premium|unsubscribe|your job alert|\d+\+? new jobs?|jobs? (?:similar|you)|save\b|posted\b|\d+ (?:minutes?|hours?|days?|weeks?) ago|-{3,}|[·•|]$|.*\blogo$|.*match(?:es)? your)/i;
@@ -57,8 +57,8 @@ function card(id, lines) {
 }
 
 function fromHtml(html) {
-  const marked = html.replace(/<a\b[^>]*?href\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*>/gi, (tag, a, b) => {
-    const id = decodeEntities(a ?? b ?? '').match(JOB_LINK)?.[1];
+  const marked = changeLinks(html, (href, tag) => {
+    const id = href.match(JOB_LINK)?.[1];
     return id ? `<p>@@JOB${id}@@</p>${tag}` : tag;
   }).replace(/<\/(?:a|td|span)>/gi, '$&<br>');
   const jobs = new Map();
@@ -75,7 +75,7 @@ function fromText(text) {
   const out = [];
   let lines = [];
   for (const line of tidy(text).split('\n')) {
-    const id = line.match(JOB_LINK)?.[1];
+    const id = line.length < 4000 && line.match(JOB_LINK)?.[1];
     if (id) { out.push(card(id, lines.filter((l) => l.trim() && !NOISE.test(l.trim())).slice(-3))); lines = []; } else if (/^-{5,}$/.test(line)) lines = []; else lines.push(line);
   }
   return out;

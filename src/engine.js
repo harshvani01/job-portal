@@ -4,7 +4,7 @@ import { all, getSetting, one, run, saveJob, setSetting, transaction } from './d
 import { isGig } from './fit.js';
 import { BlockedError, NotFoundError, useStopSignal } from './http.js';
 import { readPosting, scoreJob } from './match.js';
-import { placeFits, searchCountry, tidyPlace } from './places.js';
+import { placeFits, placeTags, searchCountry, tidyPlace } from './places.js';
 import { adKey } from './repeats.js';
 import { skillSet } from './skills.js';
 import { SOURCES } from './sources/index.js';
@@ -38,6 +38,35 @@ function explainError(e) {
   return ['error', e instanceof SyntaxError || e instanceof TypeError ? 'The site sent something unexpected' : e.message];
 }
 
+// "Remote" is left out, because a careers page and an alert often disagree about it.
+const citiesOf = (job, country) => placeTags(job.location, country).filter((t) => t !== 'Remote');
+/** Whether two openings at one company are the same job. Places only count when both name one. */
+function sameJob(a, b, country) {
+  if (titleKey(a.title) !== titleKey(b.title)) return false;
+  const [here, there] = [a, b].map((j) => citiesOf(j, country));
+  return !here.length || !there.length || here.some((c) => there.includes(c));
+}
+
+/**
+ * Lets a posting take over what was decided about the same job before: when an alert email announced it first,
+ * or when it's an ad posted again under a new number. Returns true for a job an alert had already added.
+ */
+function inherit(id, country) {
+  const job = one('SELECT * FROM jobs WHERE id = ?', id);
+  const company = companyKey(job.company);
+  const alert = all("SELECT * FROM jobs WHERE via IN ('linkedin', 'email') AND open = 1").find((a) => companyKey(a.company) === company && sameJob(a, job, country));
+  const earlier = job.ad_key && one("SELECT max(state = 'hidden') AS hidden, max(state_at) AS state_at, max(opened_at) AS opened_at, max(offered_at) AS offered_at FROM jobs WHERE ad_key = ? AND id <> ?", job.ad_key, id);
+  if (!alert && !earlier) return false;
+  const kept = (key) => job[key] ?? alert?.[key] ?? earlier?.[key] ?? null;
+  run('UPDATE jobs SET state = ?, state_at = ?, opened_at = ?, offered_at = ?, linkedin = ?, first_seen = ? WHERE id = ?',
+    job.state || alert?.state || (earlier?.hidden ? 'hidden' : ''), kept('state_at'), kept('opened_at'), kept('offered_at'), job.linkedin ?? alert?.linkedin ?? null, alert?.first_seen ?? job.first_seen, id);
+  if (!alert) return false;
+  run('DELETE FROM jobs WHERE id = ?', alert.id);
+  const today = getSetting('today');
+  if (today?.ids.includes(alert.id)) setSetting('today', { ...today, ids: today.ids.map((x) => (x === alert.id ? id : x)) });
+  return true;
+}
+
 /** Fetches one company or job board, and stores the jobs that suit the profile. */
 async function checkOne(company, profile, { startedAt, signal, quiet = false }) {
   const source = SOURCES[company.ats];
@@ -53,7 +82,7 @@ async function checkOne(company, profile, { startedAt, signal, quiet = false }) 
     for (const j of wanted) {
       if (signal?.aborted) break;
       const jobId = `${id}:${j.key}`;
-      const known = one('SELECT description, location FROM jobs WHERE id = ?', jobId);
+      const known = one('SELECT description, location, ad_key FROM jobs WHERE id = ?', jobId);
       let full = { ...j, description: j.description ?? known?.description ?? '' };
       if (source.describe && known?.description) full.location = known.location;
       if (!full.description && source.describe) {
@@ -67,10 +96,11 @@ async function checkOne(company, profile, { startedAt, signal, quiet = false }) 
       if (source.board && one(`SELECT 1 AS x FROM jobs WHERE via = 'careers' AND company = ? AND lower(title) = lower(?)`, name, full.title)) continue;
       const { reqs, years } = readPosting(full.title, full.description);
       saveJob({ ...full, location: tidyPlace(full.location), id: jobId, companyId: id, company: name, reqs, years, via: source.board ? 'board' : 'careers', now: startedAt });
+      const announced = !known?.ad_key && inherit(jobId, profile.country);
       // The full posting can name a place that doesn't suit; it stays stored so it isn't read again.
       if (!suits(full, profile)) continue;
       result.relevant++;
-      if (!known) result.fresh++;
+      if (!known && !announced) result.fresh++;
     }
     result.note = [listed.short, unread && `${unread} ${unread === 1 ? 'description' : 'descriptions'} left for the next check`].filter(Boolean).join('. ') || null;
     if (!signal?.aborted) {
@@ -150,13 +180,21 @@ async function visit(c, profile, startedAt) {
   const { signal } = stopper;
   const check = (company) => checkOne(company, profile, { startedAt, signal });
   if (c.ats !== BY_NAME) return check(c);
-  const found = await findCareersPage(c.name);
-  if (signal.aborted) return null;
+  let found;
+  try { found = await findCareersPage(c.name); } catch (e) { return { name: c.name, status: 'error', note: e.message, relevant: 0, fresh: 0 }; }
+  // It may have been removed from the list while this was looking.
+  if (signal.aborted || !one('SELECT 1 AS x FROM companies WHERE id = ?', c.id)) return null;
   if (found) {
-    const r = await check(upgrade(c.id, { name: c.name, ...found }));
+    // That page can already be on the list under another name, which has its own check.
+    const listed = one('SELECT 1 AS x FROM companies WHERE id = ?', idOf(found));
+    const company = upgrade(c.id, { name: c.name, ...found });
+    if (listed) return null;
+    const r = await check(company);
     if (signal.aborted || ['ok', 'blocked'].includes(r.status)) return r;
-    // The page found doesn't answer, so the company goes back to being followed by name.
+    // The page found lists nothing or is gone, so the company goes back to being followed by name.
     upgrade(r.id, { name: c.name, ats: BY_NAME, board: c.board });
+    // A site that failed for a moment is looked at again in the next check.
+    if (r.status === 'error') return r;
   }
   run(`UPDATE companies SET status = 'name', checked_at = ? WHERE id = ?`, startedAt, c.id);
   return { name: c.name, status: 'name', relevant: 0, fresh: 0, keep: false };
@@ -204,7 +242,7 @@ export async function wideSearch() {
 export function importJobs(jobs, { everything = false, now = Date.now() } = {}) {
   const profile = getProfile();
   const byCompany = new Map();
-  for (const r of all(`SELECT id, company, title FROM jobs WHERE via NOT IN ('linkedin', 'email') AND open = 1`)) {
+  for (const r of all(`SELECT id, company, title, location FROM jobs WHERE via NOT IN ('linkedin', 'email') AND open = 1`)) {
     const k = companyKey(r.company);
     if (!byCompany.has(k)) byCompany.set(k, []);
     byCompany.get(k).push(r);
@@ -213,7 +251,7 @@ export function importJobs(jobs, { everything = false, now = Date.now() } = {}) 
   const out = { found: jobs.length, added: 0, matched: 0, known: 0, skipped: 0, companies: [] };
   for (const j of jobs) {
     const site = j.site ?? 'linkedin';
-    const same = byCompany.get(companyKey(j.company))?.find((r) => titleKey(r.title) === titleKey(j.title));
+    const same = byCompany.get(companyKey(j.company))?.find((r) => sameJob(r, j, profile.country));
     if (same) { if (site === 'linkedin') run('UPDATE jobs SET linkedin = ? WHERE id = ?', j.url, same.id); out.matched++; continue; }
     const id = `${site}:${j.id}`;
     if (run('UPDATE jobs SET last_seen = ? WHERE id = ?', now, id).changes) { out.known++; continue; }

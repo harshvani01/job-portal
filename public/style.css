@@ -136,6 +136,7 @@ details p { padding-top: 8px; }
 .copylist { margin: 8px 0 0; display: grid; gap: 6px; }
 .copylist dt { color: var(--soft); font-size: .92rem; }
 .copylist dd { margin: 0; display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.sent { margin-top: 10px; max-height: 320px; overflow: auto; padding: 12px 14px; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); font-size: .85rem; }
 .paper { margin-top: 10px; padding: 16px 18px; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); font-size: .92rem; display: grid; gap: 6px; }
 .paper h4 { margin: 8px 0 0; border-bottom: 1px solid var(--line); }
 .paper .who { margin: 0; border: 0; font-size: 1.15rem; }

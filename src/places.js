@@ -60,6 +60,14 @@ export function placesIn(text) {
   return out;
 }
 
+const ALL_PLACES = new RegExp(`\\b(?:${Object.entries(COUNTRIES).flatMap(([name, c]) => [name.toLowerCase(), ...c.places]).sort((a, b) => b.length - a.length).join('|')})\\b`, 'g');
+const BESIDE_A_PLACE = /\b(?:greater|area|region|metropolitan|urban|rural|city|district|state|north|south|east|west|central|all areas|remote|hybrid|on-?site|office|work|from|home|anywhere|worldwide|in|within|based|multiple|various|locations?|and|or|more|others?)\b|[^a-z]+/g;
+/** Whether a text is only a place, such as "Bengaluru, Karnataka", and not a name that has one in it, such as "Texas Instruments". */
+export function isPlace(text) {
+  const t = normPlace(text).replace(/\([^)]*\)/g, ' ');
+  return (t.search(ALL_PLACES) >= 0 || /\b(?:remote|hybrid|anywhere|worldwide|work from home)\b/.test(t)) && !t.split(/[,;/|]/)[0].replace(ALL_PLACES, ' ').replace(BESIDE_A_PLACE, '');
+}
+
 const STATES = new Set('karnataka telangana maharashtra haryana gujarat kerala tamil_nadu uttar_pradesh west_bengal california texas washington england scotland ontario british_columbia quebec'.split(' ').map((s) => s.replaceAll('_', ' ')));
 
 /** Cities to offer as filters for a job, plus "Remote". */

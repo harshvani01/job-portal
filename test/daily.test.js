@@ -8,10 +8,11 @@ const dir = mkdtempSync(path.join(tmpdir(), 'job-fetcher-'));
 process.env.JOB_FETCHER_DATA = dir;
 const db = await import('../src/db.js');
 const { addMany, matchName, splitNames } = await import('../src/companies.js');
-const { checkAll, checkNew, getProfile, rankedJobs, task } = await import('../src/engine.js');
+const { checkAll, checkNew, getProfile, importJobs, rankedJobs, task } = await import('../src/engine.js');
 const { concernsAbout, isGig } = await import('../src/fit.js');
 const { groupRepeats } = await import('../src/repeats.js');
 const { skillSet } = await import('../src/skills.js');
+const { createServer } = await import('../src/server.js');
 const { isDue, seenToday, tick, updateToday } = await import('../src/today.js');
 const realFetch = globalThis.fetch;
 after(() => { globalThis.fetch = realFetch; db.close(); rmSync(dir, { recursive: true, force: true }); });
@@ -42,6 +43,7 @@ test('holds back jobs whose title needs something you lack, paid AI-training wor
   assert.equal(concerns('Software Engineer - Delphi', {}, ['Delphi']), 0, 'so does typing it in yourself');
   assert.ok(isGig('Backend Engineer', 'Job type: Contract. You will evaluate AI-generated code to help train models.'));
   assert.ok(!isGig('Backend Engineer', 'You will build tools that evaluate model-generated answers. Full-time, with equity.'));
+  assert.ok(!isGig('Software Engineer', 'You will improve RLHF pipelines. See https://example.com/employee-and-contractor-privacy-policy.pdf. You own projects from signed contract to launch.'), 'words about contracts are not about the job');
   addJob('Acme'); addJob('Acme', { title: 'Software Engineer - Delphi' });
   const [good, held] = rankedJobs();
   assert.ok(good.score >= 65 && held.title.includes('Delphi') && held.score <= 50);
@@ -60,12 +62,15 @@ test('folds postings of the same ad, but keeps different jobs that share a title
 });
 
 test('the daily check is due once a day, and catches up after the computer was off', () => {
+  assert.equal(isDue(at(9)), false, 'the first check ever is left to the person');
+  db.setSetting('lastCheck', { at: at(15, 9) });
   assert.equal(isDue(at(7)), false, 'before the time');
   assert.equal(isDue(at(9)), true);
   db.setSetting('lastCheck', { at: at(9) });
   assert.equal(isDue(at(18)), false, 'already done today');
   assert.equal(isDue(at(7, 11)), false);
   assert.equal(isDue(at(15, 11)), true, 'the computer was off in the morning');
+  assert.equal(isDue(at(7, 12)), true, 'or for the whole day before');
   db.setSetting('daily', { on: false, at: '08:00' });
   assert.equal(isDue(at(15, 11)), false);
 });
@@ -77,6 +82,8 @@ test("today's list puts new arrivals first, limits each company, and offers each
   assert.equal(first.length, 10);
   assert.ok(first.filter((j) => j.company === 'Oracle').length <= 3);
   assert.deepEqual(updateToday(at(9)).map((j) => j.id), first.map((j) => j.id), 'the same day it stays put');
+  addJob('Oracle', { seen: at(10) });
+  assert.ok(updateToday(at(11)).filter((j) => j.company === 'Oracle').length <= 3, 'the limit also counts jobs already on the list');
 
   const later = addJob('Uber', { seen: at(15) });
   assert.equal(updateToday(at(16)).at(-1).id, later, 'a later find joins it');
@@ -84,6 +91,7 @@ test("today's list puts new arrivals first, limits each company, and offers each
 
   seenToday(at(9, 11));
   const offered = new Set(db.getSetting('today').ids);
+  updateToday(at(7, 12));
   const fresh = addJob('Linear', { seen: at(8, 12), posted: at(1) });
   const next = updateToday(at(8, 12) + 1);
   assert.equal(next[0].id, fresh, 'what arrived since the last list comes first');
@@ -94,6 +102,7 @@ test("today's list puts new arrivals first, limits each company, and offers each
 test('the morning check waits for a connection, and failing everywhere does not count as checked', async () => {
   await addMany('https://boards.greenhouse.io/acme');
   db.setSetting('daily', { on: true, at: '00:00' });
+  db.setSetting('lastCheck', { at: 1 });
   const noon = new Date().setHours(12, 0, 0, 0);
   const minute = 60_000;
   let made = 0;
@@ -102,7 +111,7 @@ test('the morning check waits for a connection, and failing everywhere does not 
   assert.equal(task.kind, null, 'nothing is started without a connection');
   globalThis.fetch = async () => reply('<html>Sign in to this Wi-Fi</html>');
   await run(noon);
-  assert.deepEqual([db.getSetting('lastCheck'), made], [null, 0]);
+  assert.deepEqual([db.getSetting('lastCheck').at, made], [1, 0]);
   globalThis.fetch = async () => reply({ jobs: [] });
   await run(noon + minute);
   assert.equal(made, 0, 'it leaves some time before trying again');
@@ -110,6 +119,44 @@ test('the morning check waits for a connection, and failing everywhere does not 
   assert.equal(made, 1);
   await run(noon + 90 * minute);
   assert.equal(made, 1, 'once a day');
+});
+
+const acmeLists = (...jobs) => { globalThis.fetch = async (url) => (String(url).endsWith('/acme/jobs') ? reply({ jobs: jobs.map(([id, city]) => ({ id, title: 'Senior Software Engineer', location: { name: `${city}, India` }, absolute_url: `https://example.com/${id}` })) }) : reply({ content: TEXT.repeat(2) })); };
+test('a job in both an alert email and a careers page is listed once, with what you decided about it', async () => {
+  await addMany('https://boards.greenhouse.io/acme');
+  const alert = (id, location) => ({ id, title: 'Senior Software Engineer', company: 'Acme', location, url: `https://www.linkedin.com/jobs/view/${id}` });
+  importJobs([alert('111111', 'Bengaluru, Karnataka, India'), alert('222222', 'Pune, India')]);
+  db.run("UPDATE jobs SET state = 'saved' WHERE id = 'linkedin:111111'");
+  db.setSetting('today', { at: Date.now(), ids: ['linkedin:222222', 'linkedin:111111'] });
+  acmeLists([1, 'Bangalore'], [2, 'Hyderabad']);
+  await checkAll();
+  const rows = Object.fromEntries(db.all('SELECT id, state, linkedin FROM jobs').map((j) => [j.id, [j.state, j.linkedin]]));
+  assert.deepEqual(rows, { 'greenhouse:acme:1': ['saved', 'https://www.linkedin.com/jobs/view/111111'], 'greenhouse:acme:2': ['', null], 'linkedin:222222': ['', 'https://www.linkedin.com/jobs/view/222222'] }, 'other cities are other jobs');
+  assert.deepEqual(db.getSetting('today').ids, ['linkedin:222222', 'greenhouse:acme:1']);
+  assert.equal(task.fresh, 1, 'the alert had already counted one of them');
+  assert.equal(importJobs([alert('333333', 'Bengaluru')]).matched, 1);
+});
+
+test('an ad you hid stays hidden when it closes and is posted again', async () => {
+  await addMany('https://boards.greenhouse.io/acme');
+  acmeLists([1, 'Bengaluru']);
+  await checkAll();
+  db.run("UPDATE jobs SET state = 'hidden'");
+  acmeLists([2, 'Bengaluru']);
+  await checkAll();
+  assert.deepEqual(db.all('SELECT open, state FROM jobs ORDER BY id').map((j) => [j.open, j.state]), [[0, 'hidden'], [1, 'hidden']]);
+});
+
+test('the page is told at once that a check has started', async () => {
+  await addMany('https://boards.greenhouse.io/acme');
+  acmeLists([1, 'Bengaluru']);
+  const server = createServer();
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  try {
+    const answer = await (await realFetch(`http://127.0.0.1:${server.address().port}/api/check`, { method: 'POST' })).json();
+    assert.equal(answer.running, true);
+    while (task.running) await new Promise((r) => setTimeout(r, 20));
+  } finally { server.close(); }
 });
 
 test('reads company names however they were pasted', () => {
@@ -129,6 +176,7 @@ test('finds the right careers page for a name, and never a different company tha
   assert.deepEqual([sure('Dell'), maybe('Dell')], [[], []], 'short names get no spelling guesses');
   assert.deepEqual(maybe('Databrics'), ['Databricks']);
   assert.ok(maybe('Fidelity').length > 1);
+  assert.deepEqual([sure('Pine Labs'), maybe('Pine Labs')], [[], ['Pine']], 'asks when the extra word may mean another company');
 });
 
 test('adds a pasted list, looking up unknown companies on their own websites', async () => {
@@ -152,4 +200,32 @@ test('adds a pasted list, looking up unknown companies on their own websites', a
   asked.length = 0;
   await checkAll();
   assert.ok(!asked.some((h) => h.includes('hooli')), 'and not searched for again at every check');
+
+  await addMany('Initech Unlisted');
+  const online = globalThis.fetch;
+  globalThis.fetch = async () => reply('<html>Sign in to this Wi-Fi</html>');
+  await checkNew();
+  assert.equal(db.one("SELECT checked_at FROM companies WHERE name = 'Initech Unlisted'").checked_at, null, 'without a connection it is looked for again later');
+  globalThis.fetch = online;
+});
+
+test('looking up a name never removes a company that is already on the list', async () => {
+  let jobs = () => reply({ jobs: [] });
+  globalThis.fetch = async (url) => {
+    const { hostname, pathname } = new URL(url);
+    if (hostname.endsWith('.examplecorp.com') || hostname.endsWith('.oldname.com')) return reply('<a href="https://boards.greenhouse.io/examplecorp">Open roles</a>');
+    return pathname.endsWith('/examplecorp/jobs') ? jobs() : reply('No', 404);
+  };
+  const list = () => db.all('SELECT id, checked_at FROM companies').map((c) => [c.id, c.checked_at]);
+  await addMany('https://boards.greenhouse.io/examplecorp');
+  db.run('UPDATE companies SET checked_at = 1');
+  await addMany('Oldname');
+  await checkNew();
+  assert.deepEqual(list(), [['greenhouse:examplecorp', 1]], 'both names lead to one page, which stays');
+
+  db.run('DELETE FROM companies');
+  jobs = () => reply('<html>Down for maintenance</html>');
+  await addMany('Examplecorp');
+  await checkNew();
+  assert.deepEqual(list(), [['name:examplecorp', null]], 'a page that fails for a moment is looked for again later');
 });

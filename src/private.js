@@ -8,28 +8,36 @@ import { ON_WINDOWS, protect, unprotect } from './windows.js';
 const FILE = path.join(DATA_DIR, 'private.json');
 export const ENCRYPTED = ON_WINDOWS;
 
-let loading;
-/** Everything stored. Empty when the file was made by another user or on another computer. */
-export const loadPrivate = () => (loading ??= (async () => {
+async function read() {
   if (!existsSync(FILE)) return {};
   try {
     const { locked, open } = JSON.parse(readFileSync(FILE, 'utf8'));
     return locked ? JSON.parse(await unprotect(locked)) : open;
   } catch { return { unreadable: true }; }
-})());
+}
+let loading;
+/** Everything stored. Has only `unreadable` when the file can't be opened, as with one from another user or computer. */
+export async function loadPrivate() {
+  const all = await (loading ??= read());
+  // Windows may just have been too busy to answer, so the next call tries again.
+  if (all.unreadable) loading = null;
+  return all;
+}
 
 let queue = Promise.resolve();
-/** Stores one value, or removes it when given undefined. */
-export async function setPrivate(key, value) {
-  const all = await loadPrivate();
-  delete all.unreadable;
-  if (value === undefined) delete all[key]; else all[key] = value;
-  const text = JSON.stringify(all);
+/** Stores one value, or removes it when given undefined. A function gets the old value and returns the new one. */
+export function setPrivate(key, value) {
   queue = queue.catch(() => {}).then(async () => {
-    const content = ENCRYPTED ? { locked: await protect(text) } : { open: JSON.parse(text) };
+    const all = { ...await loadPrivate() };
+    // What can't be opened now is kept beside the new file, not overwritten.
+    if (all.unreadable) { delete all.unreadable; renameSync(FILE, `${FILE}.old-${Date.now()}`); }
+    const next = typeof value === 'function' ? value(all[key]) : value;
+    if (next === undefined) delete all[key]; else all[key] = next;
+    const content = ENCRYPTED ? { locked: await protect(JSON.stringify(all)) } : { open: all };
     // Written beside the old file first, so a crash part way can't lose it.
     writeFileSync(`${FILE}.new`, JSON.stringify(content), { mode: 0o600 });
     renameSync(`${FILE}.new`, FILE);
+    loading = Promise.resolve(all);
   });
   return queue;
 }
