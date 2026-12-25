@@ -140,6 +140,16 @@ test('a job in both an alert email and a careers page is listed once, with what 
   assert.deepEqual(db.getSetting('today').ids, ['linkedin:222222', 'greenhouse:acme:1']);
   assert.equal(task.fresh, 1, 'the alert had already counted one of them');
   assert.equal(importJobs([alert('333333', 'Bengaluru')]).matched, 1);
+
+  db.run('DELETE FROM jobs');
+  const naukri = { ...alert('9', 'Bengaluru'), site: 'naukri' };
+  importJobs([alert('444444', 'Bengaluru'), naukri], { now: Date.now() - 1000 });
+  acmeLists([1, 'Bengaluru']);
+  await checkAll();
+  assert.deepEqual([task.fresh, db.all('SELECT id FROM jobs').length], [0, 1], 'announced twice before, so not new');
+  db.run('DELETE FROM jobs');
+  await checkAll({ also: [{ name: 'Mail', async work(now) { return { relevant: 2, fresh: importJobs([alert('555555', 'Bengaluru'), naukri], { now }).added }; } }] });
+  assert.deepEqual([task.fresh, db.all('SELECT id FROM jobs').length], [1, 1], 'and announced twice in the same check, one new job');
 });
 
 test('an alert is not joined to a job it may not be about', async () => {

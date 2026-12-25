@@ -58,17 +58,19 @@ function rememberAd(id) {
 /**
  * Alert emails often announce a job before its careers page is read. The posting then replaces the alert and takes over
  * what was decided about it. When several postings could be the one, they are all listed, so an alert that nobody has
- * touched is dropped and any other is kept beside them. Returns how many new postings had been counted before.
+ * touched is dropped and any other is kept beside them. Returns how many jobs would otherwise be counted as new twice.
  */
-function joinAlerts(fresh) {
+function joinAlerts(fresh, startedAt) {
   let counted = 0;
+  const announced = new Set();
   const companies = new Set(fresh.map((j) => companyKey(j.company)));
   const alerts = companies.size ? all("SELECT * FROM jobs WHERE via IN ('linkedin', 'email') AND open = 1").filter((a) => companies.has(companyKey(a.company))) : [];
   const postings = alerts.length ? all("SELECT * FROM jobs WHERE via NOT IN ('linkedin', 'email') AND open = 1") : [];
   for (const a of alerts) {
     const fits = postings.filter((j) => companyKey(j.company) === companyKey(a.company) && sameJob(a, j));
     if (!fits.length || (fits.length > 1 && (a.state || a.opened_at))) continue;
-    if (fits.some((j) => fresh.some((f) => f.id === j.id))) counted++;
+    // An alert from this same check has been counted already. One from an earlier check means the posting isn't new.
+    if (fits.some((j) => fresh.some((f) => f.id === j.id))) { if (a.first_seen >= startedAt) counted++; else if (fits.length === 1) announced.add(fits[0].id); }
     const today = getSetting('today');
     if (fits.length === 1) {
       const [j] = fits;
@@ -78,7 +80,7 @@ function joinAlerts(fresh) {
     }
     run('DELETE FROM jobs WHERE id = ?', a.id);
   }
-  return counted;
+  return counted + announced.size;
 }
 
 /** Fetches one company or job board, and stores the jobs that suit the profile. */
@@ -122,7 +124,7 @@ async function checkOne(company, profile, { startedAt, signal, quiet = false }) 
       if (listed.complete) run('UPDATE jobs SET open = 0 WHERE company_id = ? AND last_seen < ?', id, startedAt);
       else run('UPDATE jobs SET open = 0 WHERE company_id = ? AND last_seen < ?', id, startedAt - 10 * DAY);
     }
-    result.fresh -= joinAlerts(added);
+    result.fresh -= joinAlerts(added, startedAt);
     if (!result.total && (listed.complete || listed.dead)) { result.status = 'empty'; result.note = 'This careers page lists no jobs. The link may be out of date.'; }
   } catch (e) {
     [result.status, result.note] = explainError(e);
