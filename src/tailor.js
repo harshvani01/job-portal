@@ -264,5 +264,6 @@ export async function makeResume(job, profile, person) {
   await setPrivate('made', (old) => Object.fromEntries(Object.entries({ ...old, [job.id]: made }).sort((a, b) => b[1].at - a[1].at).slice(0, 100)));
   return made;
 }
-export const madeResume = async (id) => (await getPrivate('made', {}))[id] ?? null;
+/** The latest resume made for a job, which can be kept under any of its ids. */
+export const madeResume = async (ids) => { const made = await getPrivate('made', {}); return ids.map((id) => made[id]).filter(Boolean).sort((x, y) => y.at - x.at)[0] ?? null; };
 export const resumeFileName = ({ name }, job) => `${[name, job.company, job.title].filter(Boolean).join(' - ').replace(/[^\p{L}\p{N} .,&()+-]+/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 120)}.docx`;

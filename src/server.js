@@ -22,9 +22,9 @@ import { start, startCheck, startNew, startWaiting } from './run.js';
 import { DOMAINS, normalizeSkill } from './skills.js';
 import { careersUrl } from './sources/index.js';
 import { guessName, hasName, madeResume, makeResume, prepare, resumeFileName } from './tailor.js';
-import { companyKey } from './text.js';
+import { companyKey, dayOf } from './text.js';
 import { getDaily, isDue, nextCheck, seenToday, setDaily, tick, updateToday } from './today.js';
-import { addOwnJob, applicationsCsv, dayOf, dueSteps, plannedDays, readJobPage, setAdText, track } from './track.js';
+import { addOwnJob, applicationsCsv, changeCount, decide, dueSteps, idsOf, plannedDays, readJobPage, setAdText } from './track.js';
 import { backupStatus, upkeep } from './upkeep.js';
 import { ON_WINDOWS, notify, setStartsWithWindows, startsWithWindows } from './windows.js';
 
@@ -77,7 +77,7 @@ function state() {
       : { ...c, url: careersUrl(c), matches: matches[c.id] ?? 0 })),
     suggestions: suggestCompanies(profile), titleIdeas: suggestTitles(profile.skills).filter((t) => !profile.titles.includes(t)),
     boards: BOARDS.map((b) => ({ ...b, on: getSetting('boards', { himalayas: true, adzuna: false })[b.id] === true })), adzunaReady: !!(keys.adzunaId && keys.adzunaKey),
-    lastCheck: getSetting('lastCheck'), nextCheck: nextCheck(), planned: plannedDays(), wide: getSetting('wide'), task, links: searchLinks(profile),
+    lastCheck: getSetting('lastCheck'), nextCheck: nextCheck(), planned: plannedDays(), changes: changeCount(), wide: getSetting('wide'), task, links: searchLinks(profile),
   };
 }
 
@@ -105,7 +105,7 @@ async function api(req, url) {
   const id = decodeURIComponent(url.pathname.split('/')[3] ?? '');
   switch (route.replace(/^((?:DELETE|PUT|GET) \/api\/(?:companies|jobs)|(?:GET|POST) \/api\/(?:resumes|ask))\/.+$/, '$1/:id')) {
     case 'GET /api/state': return state();
-    case 'GET /api/task': return task;
+    case 'GET /api/task': return { ...task, changes: changeCount() };
     case 'POST /api/resume': {
       const name = decodeURIComponent(String(req.headers['x-file-name'] ?? ''));
       const text = await told(resumeText(name, await body(req, 12_000_000)));
@@ -159,14 +159,14 @@ async function api(req, url) {
     case 'PUT /api/jobs/:id': {
       const { ids, ...change } = await json(req);
       need(Array.isArray(ids) && ids.length, 'Unknown job');
-      return tell(() => ({ job: track(ids.slice(0, 500), change), planned: plannedDays() }));
+      return tell(() => ({ ...decide(ids.slice(0, 500), change), planned: plannedDays(), changes: changeCount() }));
     }
-    case 'POST /api/jobs': { const job = await json(req); return tell(() => ({ ...addOwnJob(job), planned: plannedDays() })); }
+    case 'POST /api/jobs': { const job = await json(req); return tell(() => ({ ...addOwnJob(job), planned: plannedDays(), changes: changeCount() })); }
     case 'POST /api/jobs/read': return told(readJobPage(String((await json(req)).url ?? '')));
-    case 'POST /api/jobs/text': { const { id: job, text } = await json(req); tell(() => setAdText(String(job), text)); return { ok: true }; }
+    case 'POST /api/jobs/text': { const { id: job, text } = await json(req); tell(() => setAdText(String(job), text)); return { changes: changeCount() }; }
     case 'GET /api/applications.csv': return new Download(`Applications ${dayOf()}.csv`, Buffer.from(applicationsCsv()), 'text/csv; charset=utf-8');
     case 'POST /api/for-ai': { const { ids } = await json(req); need(Array.isArray(ids), 'Unknown jobs'); return told(forAi(ids)); }
-    case 'GET /api/ask/:id': return answersAbout(id);
+    case 'GET /api/ask/:id': return answersAbout(idsOf(id));
     case 'POST /api/ask/:id': {
       const job = one('SELECT id, title, company, location, description FROM jobs WHERE id = ?', id);
       need(job, 'That job is no longer stored');
@@ -205,7 +205,7 @@ async function api(req, url) {
       return told(makeResume(job, getProfile(), (await json(req)).person));
     }
     case 'GET /api/resumes/:id': {
-      const made = await madeResume(id);
+      const made = await madeResume(idsOf(id));
       const part = url.pathname.split('/')[4];
       if (!part) return { made };
       const job = one('SELECT title, company, description FROM jobs WHERE id = ?', id);
@@ -241,10 +241,11 @@ export function createServer() {
       // Only this computer's own page may talk to the server, so other websites can't read or change anything.
       // The port isn't checked, because a container can be published on a different one.
       const { host = '', origin } = req.headers;
-      const foreign = (origin && origin !== `http://${host}`) || req.headers['sec-fetch-site'] === 'cross-site';
-      if (!/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host) || (foreign && /^\/(?:api\/|mcp\b)/.test(req.url))) return send(403, { error: 'Not allowed' });
-      const url = new URL(req.url, `http://${req.headers.host}`);
-      const file = req.method === 'GET' && FILES[url.pathname];
+      const foreign = (origin && origin !== `http://${host}`) || !['same-origin', 'none', undefined].includes(req.headers['sec-fetch-site']);
+      // Written like this, an address such as "//x/api/jobs" stays a path that doesn't exist.
+      const url = URL.parse(`http://localhost${req.url}`);
+      const file = req.method === 'GET' && FILES[url?.pathname];
+      if (!url || !/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host) || (foreign && !file)) return send(403, { error: 'Not allowed' });
       if (file) return send(200, await readFile(path.join(PUBLIC, file[0])), file[1]);
       if (url.pathname === '/mcp') {
         const answer = await answerAssistant(req.method, req.headers, req.method === 'POST' ? (await body(req)).toString('utf8') : null);

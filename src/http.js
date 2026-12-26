@@ -56,7 +56,7 @@ async function readBody(res) {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-export async function request(url, { method = 'GET', json, accept = 'application/json', tries = 3, timeout = 60_000 } = {}) {
+export async function request(url, { method = 'GET', json, accept = 'application/json', tries = 3, timeout = 60_000, redirect = 'follow' } = {}) {
   const { hostname } = new URL(url);
   for (let attempt = 1; ; attempt++) {
     checkStopped();
@@ -65,7 +65,7 @@ export async function request(url, { method = 'GET', json, accept = 'application
     let res;
     try {
       res = await fetch(url, {
-        method,
+        method, redirect,
         headers: { 'user-agent': UA, accept, 'accept-language': 'en', ...(json ? { 'content-type': 'application/json' } : {}) },
         body: json ? JSON.stringify(json) : undefined,
         signal: AbortSignal.any([AbortSignal.timeout(timeout), ...(stop ? [stop] : [])]),
@@ -77,6 +77,8 @@ export async function request(url, { method = 'GET', json, accept = 'application
     }
     if (res.ok) return { text: await readBody(res), address: res.url || url };
     await res.body?.cancel();
+    const to = redirect === 'manual' && res.status < 400 && res.headers.get('location');
+    if (to && URL.canParse(to, url)) return { moved: new URL(to, url).href };
     if (res.headers.get('cf-mitigated') === 'challenge') throw new BlockedError('The site showed a bot check');
     if (res.status === 404 || res.status === 410) throw new NotFoundError('Not found');
     if (res.status === 401 || res.status === 403) throw new BlockedError('The site refused automated requests');
@@ -93,6 +95,14 @@ export async function request(url, { method = 'GET', json, accept = 'application
 }
 
 export const getJson = async (url, opts) => JSON.parse((await request(url, opts)).text);
-/** A web page, and the address it ended up at after any redirects. */
-export const getPage = async (url, opts) => { const { text, address } = await request(url, { ...opts, accept: 'text/html' }); return { html: text, address }; };
+/** A web page, and the address it ended up at after any redirects. `allow` is asked about each address on the way, and stops it by throwing. */
+export async function getPage(url, { allow, ...opts } = {}) {
+  for (let step = 0; step < 8; step++) {
+    await allow?.(url);
+    const { text, address, moved } = await request(url, { ...opts, accept: 'text/html', redirect: allow ? 'manual' : 'follow' });
+    if (!moved) return { html: text, address };
+    url = moved;
+  }
+  throw new Error('The site kept sending the app elsewhere');
+}
 export const getHtml = async (url) => (await getPage(url)).html;

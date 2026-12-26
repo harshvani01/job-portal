@@ -63,6 +63,9 @@ function readAddress(href, title) {
   return null;
 }
 
+/** The tidy link to a job on a site the app knows, without who it was sent to. Null for any other link. */
+export const tidyAddress = (href) => readAddress(href, '')?.url ?? null;
+
 /** Each link in an email, with the text inside it and the text that follows. */
 function linksIn(html) {
   const hrefs = [];

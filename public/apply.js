@@ -26,7 +26,7 @@ const askToRefer = (j) => `Hi [their name],
 I'm applying for the ${j.title.trim()} role at ${j.company}${j.location ? ` (${j.location})` : ''}.${S.profile.years ? ` I have ${S.profile.years} years of experience${j.matched.length ? `, including ${listed(j.matched.slice(0, 3))}, which the ad asks for` : ''}.` : ''}
 
 Would you be willing to refer me? If not, any advice about the team would help too.
-${j.url ? `\nThe job: ${j.url}` : ''}${j.ref ? `\nJob ID: ${j.ref}` : ''}
+${j.share ? `\nThe job: ${j.share}` : ''}${j.ref ? `\nJob ID: ${j.ref}` : ''}
 
 I can send my resume and a few lines you can paste into the form.
 

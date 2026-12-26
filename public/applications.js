@@ -1,4 +1,4 @@
-import { S, act, api, dayText, fill, go, h, jobs, loadJobs, plural, settled, showJob, toast, today, track } from './app.js';
+import { S, act, api, dayText, fill, go, h, jobs, loadJobs, plural, settled, sawChange, showJob, toast, today, track } from './app.js';
 import { message } from './apply.js';
 import { setup } from './setup.js';
 
@@ -21,30 +21,44 @@ ${(setup?.resume?.confirmed && setup.resume.person) || '[your name]'}`;
 
 /**
  * Your application for the job on screen: how far it is, what's next, and notes. Returns the element, and `sync`, which
- * shows changes made elsewhere without disturbing what's being typed.
+ * shows changes made elsewhere without disturbing what's being typed. A box is only saved when someone changed it, so one
+ * that's out of date never overwrites what an assistant wrote.
  */
 export function trackPanel(j) {
   const saved = h('span', { class: 'soft', role: 'status' });
-  const save = (change) => act(async () => { await track(j, change); saved.textContent = ' Saved'; })();
+  const boxes = [];
   const field = (key, tag, props) => {
     const el = h(tag, { ...props, oninput: () => { saved.textContent = ''; } });
-    settled(el, () => {
-      const value = el.value.trim() || null;
-      // A date that's only half typed isn't a date yet.
-      if (el.validity.badInput) { if (document.activeElement !== el) sync(); } else if (value !== (j[key] ?? null)) save({ [key]: value });
+    // `last` is what the box showed when it was filled or saved.
+    const box = { el, last: '', saving: false, show() { el.value = j[key] ?? ''; box.last = el.value; } };
+    boxes.push(box);
+    const save = act(async () => {
+      // A date that's only half typed isn't a date yet. Leaving it like that brings back the old one.
+      if (el.validity.badInput || el.value === box.last) { if (document.activeElement !== el && !box.saving) box.show(); return; }
+      if (box.saving) { box.again = true; return; }
+      const before = box.last;
+      Object.assign(box, { last: el.value, saving: true, again: false });
+      try {
+        await track(j, { [key]: el.value.trim() || null, ...(key === 'notes' && { notes_before: before }) });
+        saved.textContent = ' Saved';
+      } catch (e) { box.last = before; box.again = false; throw e; } finally { box.saving = false; }
+      if (box.again) await save(); else sync();
     });
+    settled(el, save);
     return el;
   };
   const stage = stagePicker(j);
-  const applied = field('applied_on', 'input', { type: 'date' });
+  // Without a limit, these boxes take years of six digits.
+  const day = { type: 'date', max: '9999-12-31' };
+  const applied = field('applied_on', 'input', day);
   const step = field('next_step', 'input', { type: 'text', placeholder: 'Such as: send documents, call back' });
-  const on = field('next_on', 'input', { type: 'date' });
+  const on = field('next_on', 'input', day);
   const notes = field('notes', 'textarea', { rows: '3', placeholder: 'Who you spoke to, what they said, what they pay' });
   const appliedRow = h('label', { class: 'pickone' }, h('span', {}, 'Applied on'), applied);
   const due = h('p', { class: 'warn' });
   const sync = () => {
     stage.value = stageOf(j);
-    for (const [el, key] of [[applied, 'applied_on'], [step, 'next_step'], [on, 'next_on'], [notes, 'notes']]) if (document.activeElement !== el) el.value = j[key] ?? '';
+    for (const box of boxes) if (document.activeElement !== box.el && box.el.value === box.last && !box.saving) box.show();
     appliedRow.hidden = stageOf(j) === 'saved';
     due.hidden = !(j.next_on && j.next_on <= today());
     due.textContent = due.hidden ? '' : `${j.next_step ?? 'The next step'}: due ${dayText(j.next_on)}.`;
@@ -67,7 +81,10 @@ let page = null;
 /** The form for a job found somewhere else. Its link fills in the rest when the site allows that. */
 function addForm() {
   const box = (label, props) => { const el = h('input', { type: 'text', autocomplete: 'off', ...props }); return [el, h('div', { class: 'field grow' }, h('label', {}, label, el))]; };
-  const [url, urlField] = box('Link to the ad', { placeholder: 'https://' });
+  // What a link filled in goes away with it, so the details of one ad never end up with another.
+  const filled = new Map();
+  const clear = () => { for (const [el, value] of filled) if (el.value === value) el.value = ''; filled.clear(); };
+  const [url, urlField] = box('Link to the ad', { placeholder: 'https://', oninput: () => { clear(); note.textContent = ''; } });
   const [title, titleField] = box('Title');
   const [company, companyField] = box('Company');
   const [place, placeField] = box('Place');
@@ -77,15 +94,20 @@ function addForm() {
   const read = act(async () => {
     if (!url.value.trim()) throw new Error('Paste the link first.');
     note.textContent = 'Reading the ad...';
+    const asked = url.value;
     try {
-      const j = await api('POST', 'jobs/read', { url: url.value.trim() });
-      title.value = j.title; company.value = j.company || company.value; place.value = j.location || place.value; text.value = j.description || text.value;
+      const j = await api('POST', 'jobs/read', { url: asked.trim() });
+      if (url.value !== asked) return;
+      clear();
+      url.value = j.url;
+      for (const [el, value] of [[title, j.title], [company, j.company], [place, j.location], [text, j.description]]) if (value) { el.value = value; filled.set(el, el.value); }
       note.textContent = `Filled in from the ad. Check it, then press Add.${j.description ? '' : " The app couldn't read the text of the ad, so paste that too if you can."}`;
-    } catch (e) { note.textContent = e.message; title.focus(); }
+    } catch (e) { if (url.value === asked) { note.textContent = e.message; title.focus(); } }
   });
   return h('form', { class: 'panel pad', onsubmit: (e) => { e.preventDefault(); act(async () => {
     const r = await api('POST', 'jobs', { url: url.value.trim(), title: title.value, company: company.value, location: place.value, description: text.value, stage: stage.value });
     S.planned = r.planned;
+    sawChange(r.changes);
     form = null;
     await loadJobs();
     toast(r.known ? 'The app already had this job. It\'s in your applications now.' : 'Added.', ['Open it', () => showJob(r.id)]);

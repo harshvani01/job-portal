@@ -8,7 +8,8 @@ import { one } from './db.js';
 import { GOOD, getProfile, task } from './engine.js';
 import { jobList } from './list.js';
 import { startCheck, startNew } from './run.js';
-import { STAGES, addOwnJob, dayOf, dueSteps, postingsOf, track } from './track.js';
+import { dayOf } from './text.js';
+import { STAGES, addOwnJob, dueSteps, track } from './track.js';
 
 const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 const INFO = { name: 'job-fetcher', title: 'Job fetcher', version };
@@ -19,7 +20,7 @@ const INSTRUCTIONS = `Job fetcher finds and tracks job openings for one person, 
 
 const STAGE_OF = (j) => (j.state === 'applied' ? j.stage ?? 'applied' : j.state || null);
 const brief = (j) => ({
-  id: j.id, score: j.score, title: j.title, company: j.company, place: j.location || null, posted: j.posted ? dayOf(j.posted) : null, years_asked: j.years, link: j.url || null, new: j.isNew, still_open: j.open,
+  id: j.id, score: j.score, title: j.title, company: j.company, place: j.location || null, posted: j.posted ? dayOf(j.posted) : null, years_asked: j.years, link: j.share, new: j.isNew, still_open: j.open,
   skills_you_have: j.matched, skills_missing: j.missing.map((m) => m.name), concerns: j.concerns, stage: STAGE_OF(j), applied_on: j.applied_on, next_step: j.next_step, next_on: j.next_on,
 });
 const LISTS = {
@@ -50,7 +51,7 @@ const TOOLS = [
     run: ({ id }) => { const j = find(id); return { ...brief(j), notes: j.notes, ad_text: one('SELECT description FROM jobs WHERE id = ?', j.id).description || 'The app only has the title. Open the link to read the ad.' }; },
   },
   {
-    name: 'update_job', title: 'Update a job', description: 'Moves a job to another stage, plans its next step, or adds a note. Only for changes the person asked for.',
+    name: 'update_job', title: 'Update a job', description: 'Moves a job to another stage, plans its next step, or adds a note. A plan or note for an undecided job also saves it. Only for changes the person asked for.',
     input: { id: text('The id from list_jobs.'), stage: text('saved: to apply. applied, interview, offer: how far it is. closed: rejected or withdrawn. hidden: not interested. none: back to undecided.', { enum: [...Object.keys(STAGES), 'hidden', 'none'] }), next_step: text('What to do next, such as "Send documents". Empty to clear it.'), next_on: text('The day for that, as YYYY-MM-DD.'), add_note: text('Added below the notes that are there.') }, required: ['id'],
     run: ({ id, stage, next_step, next_on, add_note }) => {
       const j = find(id);

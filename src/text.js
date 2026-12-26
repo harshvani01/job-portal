@@ -70,4 +70,7 @@ export function companyKey(name) {
   return trimmed || plain.replace(/[^\p{L}\p{N}]/gu, '');
 }
 
+/** A day in the calendar, such as "2027-01-04". Kept as text, so it's the same day in every time zone. */
+export const dayOf = (time = Date.now()) => { const d = new Date(time); return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((n) => String(n).padStart(2, '0')).join('-'); };
+
 export const slug = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');

@@ -210,6 +210,9 @@ test('only its own page can read or change data', async () => {
     assert.equal(await status('/api/state', { host: 'evil.example' }), 403);
     assert.equal(await status('/api/state', { host: 'localhost:8080', origin: 'http://localhost:8080' }), 200, 'a container published on another port');
     assert.equal(await status('/api/state', { origin: 'http://localhost:3000' }), 403, 'another app on this computer');
+    assert.equal(await status('/api/state', { 'sec-fetch-site': 'same-site' }), 403, 'also when it only says so there');
+    for (const route of ['/mcp', '//x/mcp', '//x/api/jobs', '/\\x/api/jobs', '/./api/jobs', '/no-such-page']) assert.equal(await status(route, { origin: 'https://evil.example' }, 'POST'), 403, route);
+    assert.equal(await status('//x/api/state'), 404);
     const open = (url) => realFetch(`http://127.0.0.1:${port}/api/open`, { method: 'POST', body: JSON.stringify({ url }) });
     for (const bad of ['file:///C:/Windows/win.ini', 'javascript:alert(1)', 'calc.exe']) assert.equal((await open(bad)).status, 400, bad);
   } finally { server.close(); }

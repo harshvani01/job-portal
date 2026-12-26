@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -15,7 +15,7 @@ const { checkAll, importJobs, rankedJobs } = await import('../src/engine.js');
 const { jobList } = await import('../src/list.js');
 const { setPrivate } = await import('../src/private.js');
 const { createServer } = await import('../src/server.js');
-const { addOwnJob, applicationsCsv, dueSteps, jobInPage, plannedDays, postingsOf, readJobPage, setAdText, sharedAs, track } = await import('../src/track.js');
+const { addOwnJob, applicationsCsv, decide, dueSteps, idsOf, jobInPage, plannedDays, readJobPage, setAdText, sharedAs, track } = await import('../src/track.js');
 const { upkeep } = await import('../src/upkeep.js');
 const realFetch = globalThis.fetch;
 after(() => { globalThis.fetch = realFetch; db.close(); rmSync(dir, { recursive: true, force: true }); });
@@ -24,6 +24,7 @@ const DAY = 86_400_000;
 // Late in the evening, when it's already the next day in some places and still the day before in others.
 const NOW = new Date(2027, 0, 10, 23, 30).getTime();
 const reply = (body, status = 200) => new Response(typeof body === 'string' ? body : JSON.stringify(body), { status });
+const find = async () => [{ address: '93.184.215.14', family: 4 }];
 const TEXT = 'Requirements\n- Go and Kubernetes\n- 4+ years of experience\nYou will build and run the services that schedule work across thousands of machines, and take part in design reviews and on-call. ';
 const PROFILE = { titles: ['Software Engineer'], skills: ['Go', 'Kubernetes'], years: 5, locations: ['India'], remote: true, domains: [], avoid: [], blocked: [], learning: [], country: 'India' };
 let count = 0;
@@ -61,13 +62,62 @@ test('applying plans a follow-up nine days later, and a reply ends it', () => {
   assert.deepEqual(change({ state: 'applied', stage: 'interview', applied_on: '2027-01-02', next_step: 'Call', next_on: '2027-01-12', notes: null }), ['applied', 'interview', '2027-01-02', 'Call', '2027-01-12']);
   for (const wrong of [{ stage: 'won' }, { state: 'won' }, { next_on: '2027-02-30' }, { applied_on: 'soon' }]) assert.throws(() => track([id], wrong), JSON.stringify(wrong));
   assert.throws(() => track(['gone'], { state: 'saved' }), /no longer stored/);
+  change({ state: 'saved' });
+  assert.deepEqual(change({ stage: 'closed' }), ['applied', 'closed', null, null, null], 'closing a job you only saved is not applying');
+  assert.equal(change({ stage: 'applied' })[2], '2027-01-10');
+});
+
+test('undoing a change leaves alone what was written since, and notes from two places are both kept', () => {
+  const id = addJob('Acme');
+  track([id], { state: 'applied', notes: 'Met Ravi' }, NOW);
+  const { undo } = decide([id], { stage: 'interview' }, NOW);
+  // An assistant adds a line while the page still shows the old notes.
+  track([id], { notes: 'Met Ravi\n2027-01-10: Call on Monday' });
+  const typed = (notes, notes_before) => track([id], { notes, notes_before }).notes;
+  assert.equal(typed('Met Ravi and Asha', 'Met Ravi'), 'Met Ravi and Asha\n2027-01-10: Call on Monday');
+  assert.equal(typed('Met Asha', 'Met Ravi and Asha'), 'Met Asha\n2027-01-10: Call on Monday', 'also when the box still shows only what was typed');
+  assert.throws(() => typed('Mine', 'Something else'), /changed somewhere else/);
+  const { stage, next_step, next_on, notes } = track([id], undo, NOW);
+  assert.deepEqual([stage, next_step, next_on, notes], ['applied', 'Follow up', '2027-01-19', 'Met Asha\n2027-01-10: Call on Monday']);
+});
+
+test('a plan or a note for a job you never saved saves it, so that it shows', () => {
+  const planned = track([addJob('Acme')], { next_step: 'Look at it', next_on: '2027-01-12' }, NOW);
+  assert.deepEqual([planned.state, plannedDays()], ['saved', ['2027-01-12']]);
+  assert.equal(track([addJob('Globex')], { notes: 'Pays well' }).state, 'saved');
+  const hidden = addJob('Initech');
+  track([hidden], { state: 'hidden' });
+  assert.equal(track([hidden], { notes: 'Too far away' }).state, 'hidden');
+  assert.equal(track([hidden], { next_on: '2027-01-12' }).state, 'saved');
+});
+
+test('applications from an earlier version keep the day you marked them', async () => {
+  const folder = path.join(dir, 'earlier');
+  mkdirSync(folder);
+  const old = new DatabaseSync(path.join(folder, 'jobs.db'));
+  old.exec("CREATE TABLE jobs (id TEXT PRIMARY KEY, company_id TEXT, company TEXT, title TEXT, location TEXT, url TEXT, posted INTEGER, description TEXT, reqs TEXT, years INTEGER, via TEXT, partial INTEGER, linkedin TEXT, first_seen INTEGER, last_seen INTEGER, open INTEGER, state TEXT, opened_at INTEGER, state_at INTEGER, offered_at INTEGER, gig INTEGER, ad_key TEXT)");
+  old.prepare("INSERT INTO jobs (id, state, state_at) VALUES ('1', 'applied', ?), ('2', 'applied', NULL), ('3', 'saved', 5)").run(new Date(2026, 11, 5, 23, 30).getTime());
+  old.close();
+  process.env.JOB_FETCHER_DATA = folder;
+  try {
+    const now = await import('../src/db.js?earlier');
+    assert.deepEqual(now.all('SELECT stage, applied_on FROM jobs ORDER BY id').map((j) => [j.stage, j.applied_on]), [['applied', '2026-12-05'], ['applied', null], [null, null]]);
+    now.close();
+  } finally { process.env.JOB_FETCHER_DATA = dir; }
 });
 
 test('postings of the same ad are one application, due from the day itself', () => {
   const ids = [111, 222].map((n) => addJob('Acme', { text: `${TEXT} You will work from our office. Reference ${n}.` }));
-  assert.deepEqual(postingsOf(ids[1]).sort(), ids);
+  assert.deepEqual(idsOf(ids[1]).sort(), ids);
   track(ids, { stage: 'saved', next_step: 'Check on the referral', next_on: '2027-01-11' }, NOW);
   assert.deepEqual([plannedDays(), dueSteps(NOW).length, dueSteps(NOW + DAY / 24).length], [['2027-01-11'], 0, 1], 'half an hour before midnight, and half an hour after');
+
+  // Posted again after the first one closed. You applied to the second.
+  db.run("UPDATE jobs SET open = 0, state = '', next_step = NULL, next_on = NULL WHERE id = ?", ids[0]);
+  track([ids[1]], { stage: 'interview', applied_on: '2027-01-02', next_step: 'Round 2', notes: 'Met Asha' }, NOW);
+  const kept = ({ stage, applied_on, next_step, notes }) => assert.deepEqual([stage, applied_on, next_step, notes], ['interview', '2027-01-02', 'Round 2', 'Met Asha']);
+  kept(addOwnJob({ title: 'Senior Software Engineer', company: 'Acme', location: 'Bengaluru' }).job);
+  kept(track(ids, {}));
 });
 
 test('the spreadsheet has every application, and nothing in it can run as a formula', () => {
@@ -87,12 +137,20 @@ test('fills in a job from the data in its page, and stays away from other addres
   const asked = [];
   let html = page;
   globalThis.fetch = async (url) => { asked.push(String(url)); return reply(html); };
-  assert.equal((await readJobPage('careers.acme.com/jobs/1')).url, 'https://careers.acme.com/jobs/1');
+  assert.equal((await readJobPage('careers.acme.com/jobs/1?utm_source=x', { find })).url, 'https://careers.acme.com/jobs/1');
   html = '<p>All our jobs</p>';
-  await assert.rejects(readJobPage('https://careers.acme.com/jobs'), /doesn't say which job/);
-  for (const site of ['https://www.linkedin.com/jobs/view/1', 'https://in.indeed.com/viewjob?jk=1', 'https://www.naukri.com/job-listings-1']) await assert.rejects(readJobPage(site), /doesn't visit/);
-  for (const inside of ['http://localhost:4321/api/state', 'http://127.0.0.1/', 'http://2130706433/', 'http://192.168.1.1/', 'http://[::1]/', 'http://router/', 'http://printer.local/', 'file:///C:/Windows/win.ini', 'javascript:alert(1)']) await assert.rejects(readJobPage(inside), /isn't the address of a job ad/, inside);
+  await assert.rejects(readJobPage('https://careers.acme.com/jobs', { find }), /doesn't say which job/);
+  for (const site of ['https://www.linkedin.com/jobs/view/1', 'https://in.indeed.com/viewjob?jk=1', 'https://www.naukri.com/job-listings-1', 'https://lnkd.in/abc', 'https://www.linkedin.com./jobs/view/1']) await assert.rejects(readJobPage(site, { find }), /doesn't visit/);
+  for (const inside of ['http://localhost:4321/api/state', 'http://localhost.:4321/', 'http://127.0.0.1/', 'http://2130706433/', 'http://192.168.1.1/', 'http://[::1]/', 'http://router/', 'http://printer.local/', 'file:///C:/Windows/win.ini', 'javascript:alert(1)']) await assert.rejects(readJobPage(inside), /isn't the address of a job ad/, inside);
   assert.equal(asked.length, 2);
+
+  for (const [to, why] of [['https://www.linkedin.com/jobs/view/1', /doesn't visit LinkedIn/], ['http://127.0.0.1:4321/', /isn't the address/]]) {
+    asked.length = 0;
+    globalThis.fetch = async (url, { redirect }) => { asked.push(String(url)); assert.equal(redirect, 'manual'); return new Response(null, { status: 302, headers: { location: to } }); };
+    await assert.rejects(readJobPage('https://acme.short/1', { find }), why);
+    assert.ok(asked.every((url) => url.startsWith('https://acme.short/')), 'where it leads is not read');
+  }
+  await assert.rejects(readJobPage('https://intranet.acme.com/jobs/1', { find: async () => [{ address: '10.0.0.5', family: 4 }] }), /isn't the address/);
 });
 
 test('fills in what it can from a page without that data, and nothing from one that is not an ad', async () => {
@@ -105,7 +163,7 @@ test('fills in what it can from a page without that data, and nothing from one t
   for (const other of ['Job Details | Atlassian', 'Acme Careers - Open Roles', 'Search Jobs - India - Careers at Apple', 'Just a moment...', 'Home', '']) assert.equal(found(other), null, other);
 
   globalThis.fetch = async (url) => reply(String(url).startsWith('https://boards-api.greenhouse.io/v1/boards/glean/jobs/4006731005') ? { content: '&lt;p&gt;Go and Kubernetes&lt;/p&gt;' } : page('Job Application for Backend Engineer at Glean'));
-  assert.equal((await readJobPage('https://job-boards.greenhouse.io/glean/jobs/4006731005?gh_src=1')).description, 'Go and Kubernetes', 'the text comes from the hiring system');
+  assert.equal((await readJobPage('https://job-boards.greenhouse.io/glean/jobs/4006731005?gh_src=1', { find })).description, 'Go and Kubernetes', 'the text comes from the hiring system');
 });
 
 test('recognises a link to a job it has, and takes the text of an ad it cannot read', async () => {
@@ -113,7 +171,7 @@ test('recognises a link to a job it has, and takes the text of an ad it cannot r
   db.run("UPDATE jobs SET url = 'https://www.acme.test/jobs/view?id=7' WHERE id = ?", id);
   importJobs([{ id: '4100000001', title: 'Platform Engineer', company: 'Initech', location: 'Pune, India', url: 'https://www.linkedin.com/jobs/view/4100000001' }]);
   assert.match((await readJobPage('acme.test/jobs/view/?id=7&utm_source=linkedin')).description, /thousands of machines/);
-  await assert.rejects(readJobPage('https://acme.test/jobs/view?id=8'), 'another id is another job');
+  await assert.rejects(readJobPage('https://acme.test/jobs/view?id=8', { find }), 'another id is another job');
   const shared = 'https://in.linkedin.com/jobs/view/platform-engineer-at-initech-4100000001?refId=x&trackingId=y';
   assert.equal((await readJobPage(shared)).company, 'Initech');
   assert.throws(() => setAdText('linkedin:4100000001', 'Too short'), /whole text/);
@@ -140,11 +198,70 @@ test('a job you add gives way to the real posting once its careers page is read'
   assert.deepEqual(again('saved'), ['greenhouse:acme:1', true, 'applied'], 'adding it again never moves it back');
   assert.deepEqual(again('offer'), ['greenhouse:acme:1', true, 'offer']);
 
+  assert.ok(idsOf('greenhouse:acme:1').includes(own.id), 'a letter made for it is still found');
   const { id } = addOwnJob({ title: 'Platform Lead', company: 'Tiny Co' });
   assert.ok(rankedJobs().some((j) => j.id === id), 'kept although neither the title nor the place suits the profile');
+  track([id], { state: 'hidden' });
+  assert.ok(rankedJobs().some((j) => j.id === id), 'under Hidden, so it can be brought back');
   track([id], { state: '' });
   assert.ok(!rankedJobs().some((j) => j.id === id));
   assert.throws(() => addOwnJob({ title: 'Platform Lead', company: ' ' }), /Fill in/);
+});
+
+test('a job you add never swallows another opening', async () => {
+  const mine = { title: 'Senior Software Engineer', company: 'Acme', location: 'Bengaluru' };
+  const alert = { id: '4100000002', ...mine, url: 'https://www.linkedin.com/jobs/view/4100000002' };
+  const applied = (more) => { const { id } = addOwnJob({ ...mine, stage: 'applied', ...more }); return id; };
+  const after = async (...jobs) => { acmeLists(...jobs); await checkAll(); return db.all("SELECT via, stage FROM jobs WHERE company = 'Acme' ORDER BY via").map((j) => [j.via, j.stage]); };
+  await addMany('https://boards.greenhouse.io/acme');
+  const both = [['careers', null], ['own', 'closed']];
+
+  track([applied()], { stage: 'closed' });
+  assert.equal(importJobs([alert]).added, 1, 'not even in an alert');
+  db.run("DELETE FROM jobs WHERE via = 'linkedin'");
+  assert.deepEqual(await after([1]), both, 'you were rejected, and this is a new one');
+  assert.equal(addOwnJob({ ...mine, location: 'Pune' }).known, false);
+
+  db.run('DELETE FROM jobs');
+  applied();
+  assert.equal(importJobs([alert]).matched, 1, 'while it is recent, an alert is about the same job');
+  db.run('UPDATE jobs SET first_seen = ?', Date.now() - 40 * DAY);
+  assert.deepEqual(await after([1]), [['careers', null], ['own', 'applied']], 'added long ago');
+
+  db.run('DELETE FROM jobs');
+  applied({ url: 'https://example.com/2' });
+  assert.deepEqual(await after([1]), [['careers', null], ['own', 'applied']], 'its link is about another posting');
+  assert.deepEqual(await after([1], [2]), [['careers', null], ['careers', 'applied']], 'and this is the one');
+  assert.equal(addOwnJob({ ...mine, url: 'https://example.com/3' }).known, false);
+
+  db.run("UPDATE jobs SET open = 0 WHERE stage = 'applied'");
+  assert.equal(addOwnJob({ ...mine, url: 'https://www.example.com/2/?utm_source=mail', stage: 'applied' }).known, true, 'also once its posting has closed');
+});
+
+test('hiding a copy of a job from an alert does not touch your application', async () => {
+  await addMany('https://boards.greenhouse.io/acme');
+  acmeLists([1]);
+  await checkAll();
+  track(['greenhouse:acme:1'], { stage: 'interview', notes: 'Met Asha' });
+  db.run('UPDATE jobs SET open = 0');
+  importJobs([{ id: '4100000003', title: 'Senior Software Engineer', company: 'Acme', location: 'Bengaluru', url: 'https://www.linkedin.com/jobs/view/4100000003' }]);
+  track(['linkedin:4100000003'], { state: 'hidden' }, Date.now() + 1000);
+  acmeLists([1], [5, 'Backend Engineer']);
+  await checkAll();
+  assert.deepEqual(db.all("SELECT id, stage, notes FROM jobs WHERE title LIKE 'Senior%'").map((j) => [j.id, j.stage, j.notes]), [['greenhouse:acme:1', 'interview', 'Met Asha']]);
+});
+
+test('links that say who you are are not passed on', async () => {
+  importJobs([
+    { site: 'email', id: '3', title: 'Backend Engineer', company: 'Cisco', location: '', url: 'https://click.mail.cisco.com/ls?email=priya%40example.com&token=abc' },
+    { site: 'naukri', id: '231026500715', title: 'Senior Software Engineer', company: 'Flipkart', location: 'Bengaluru', url: 'https://www.naukri.com/job-listings-senior-software-engineer-flipkart-bengaluru-3-to-5-years-231026500715?uid=priya9' },
+  ]);
+  const { jobs } = jobList();
+  const tidy = 'https://www.naukri.com/job-listings-senior-software-engineer-flipkart-bengaluru-3-to-5-years-231026500715';
+  assert.deepEqual(Object.fromEntries(jobs.map((j) => [j.company, j.share])), { Cisco: null, Flipkart: tidy });
+  const { text } = await forAi(jobs.map((j) => j.id));
+  assert.ok(text.includes(`Link: ${tidy}\n`));
+  assert.doesNotMatch(text, /cisco\.com|token|priya/);
 });
 
 const RESUME = `Priya Sample
@@ -187,7 +304,9 @@ test('questions for an AI leave out who you are, and answers show what it made u
   await assert.rejects(ask(job, { what: 'question', question: ' ' }), /Type the question/);
   await ask(job, { what: 'question', question: 'Why Acme?' });
   assert.match(sent.at(-1), /Why Acme\?/);
-  assert.deepEqual(Object.keys(await answersAbout(id)), ['letter', 'fit', 'question']);
+  assert.deepEqual(Object.keys(await answersAbout([id])), ['letter', 'fit', 'question']);
+  await setPrivate('asked', { before: { letter: { at: 2 }, fit: { at: 1 } }, now: { fit: { at: 3 } } });
+  assert.deepEqual(await answersAbout(['now', 'before']), { fit: { at: 3 }, letter: { at: 2 } }, 'the latest, from any id the job had');
 });
 
 test('copies a long list for an AI without outgrowing what one can take', async () => {
@@ -257,8 +376,15 @@ test('copies the data every day, keeps a week, and only clears out what you neve
   const copy = new DatabaseSync(path.join(folder, '2027-01-10.db'), { readOnly: true });
   try { assert.deepEqual(copy.prepare('SELECT id FROM jobs ORDER BY rowid').all().map((j) => j.id), [undecided, applied, hidden, open]); } finally { copy.close(); }
 
-  addJob('Late');
+  // After going back to an older copy, the app doesn't know that today's was made.
+  db.run("DELETE FROM settings WHERE key = 'upkeep'");
   upkeep(NOW + 1000);
+  const first = new DatabaseSync(path.join(folder, '2027-01-10.db'), { readOnly: true });
+  try { assert.equal(first.prepare('SELECT count(*) AS n FROM jobs').get().n, 4, 'today\'s copy is still what it was'); } finally { first.close(); }
+  assert.ok(readdirSync(folder).includes('2027-01-10-2.db'));
+
+  addJob('Late');
+  upkeep(NOW + 2000);
   for (let day = 1; day < 9; day++) upkeep(NOW + day * DAY);
   const days = ['12', '13', '14', '15', '16', '17', '18'];
   assert.deepEqual(readdirSync(folder).sort(), days.flatMap((d) => [`2027-01-${d}.db`, `2027-01-${d}.private.json`]));

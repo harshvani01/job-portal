@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { isGig } from './fit.js';
 import { adKey } from './repeats.js';
+import { dayOf } from './text.js';
 
 export const DATA_DIR = process.env.JOB_FETCHER_DATA ?? path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'data');
 mkdirSync(DATA_DIR, { recursive: true });
@@ -31,9 +32,11 @@ function addColumns(table, wanted) {
   const has = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name));
   for (const [name, type] of Object.entries(wanted)) if (!has.has(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
 }
-addColumns('jobs', { opened_at: 'INTEGER', state_at: 'INTEGER', offered_at: 'INTEGER', gig: 'INTEGER', ad_key: 'TEXT', stage: 'TEXT', applied_on: 'TEXT', next_step: 'TEXT', next_on: 'TEXT', notes: 'TEXT' });
+addColumns('jobs', { opened_at: 'INTEGER', state_at: 'INTEGER', offered_at: 'INTEGER', gig: 'INTEGER', ad_key: 'TEXT', stage: 'TEXT', applied_on: 'TEXT', next_step: 'TEXT', next_on: 'TEXT', notes: 'TEXT', formerly: 'TEXT' });
 addColumns('companies', { usual: 'INTEGER' });
 db.exec('CREATE INDEX IF NOT EXISTS jobs_ad ON jobs (ad_key)');
+// Applications from before the stages existed. The day was only kept as the time you marked them.
+for (const { id, state_at } of db.prepare("SELECT id, state_at FROM jobs WHERE state = 'applied' AND stage IS NULL").all()) db.prepare("UPDATE jobs SET stage = 'applied', applied_on = COALESCE(applied_on, ?) WHERE id = ?").run(state_at ? dayOf(state_at) : null, id);
 
 const prepared = new Map();
 const sql = (text) => { let s = prepared.get(text); if (!s) prepared.set(text, (s = db.prepare(text))); return s; };

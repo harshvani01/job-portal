@@ -89,10 +89,10 @@ export function toast(text, action) {
 
 export async function api(method, path, body, headers = {}) {
   const raw = body instanceof Blob || typeof body === 'string';
-  let res;
-  try {
-    res = await fetch(`/api/${path}`, { method, headers: { ...(raw ? {} : { 'content-type': 'application/json' }), ...headers }, body: body === undefined ? undefined : raw ? body : JSON.stringify(body) });
-  } catch { throw new Error('Job fetcher has stopped. Start it again with "npm start", then reload this page.'); }
+  const ask = () => fetch(`/api/${path}`, { method, headers: { ...(raw ? {} : { 'content-type': 'application/json' }), ...headers }, body: body === undefined ? undefined : raw ? body : JSON.stringify(body) });
+  // One request can fail while the app is fine, for example when a laptop changes networks. Asking again is safe, except for a POST.
+  const res = await ask().catch(async (e) => { if (method === 'POST') throw e; await new Promise((r) => setTimeout(r, 400)); return ask(); })
+    .catch(() => { throw new Error('Job fetcher has stopped. Start it again with "npm start", then reload this page.'); });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error);
   return data;
@@ -134,14 +134,14 @@ function drawProgress() {
     h('button', { class: 'quiet', onclick: act(async () => { await api('POST', 'stop'); }) }, 'Stop')));
 }
 
-/** Every minute: keeps "Checked ... ago" right, and shows a check that the app started by itself. */
+/** Every minute, and when someone comes back to the page: shows a check the app started by itself, and what an assistant changed. */
 async function keepCurrent() {
   if (document.hidden || !S?.ready) return;
   if ($('last')) $('last').textContent = lastChecked();
   if (S.task.running) return;
   const now = await api('GET', 'task').catch(() => null);
   if (!now) return;
-  if (now.running) { S.task = now; drawTop(); poll(); } else if (now.finishedAt !== S.task.finishedAt) { S = await api('GET', 'state'); drawTop(); await loadJobs().catch(() => {}); }
+  if (now.running) { S.task = now; drawTop(); poll(); } else if (now.finishedAt !== S.task.finishedAt || now.changes !== S.changes) { S = await api('GET', 'state'); drawTop(); await loadJobs().catch(() => {}); }
 }
 
 async function start(kind) {
@@ -300,11 +300,11 @@ function openJob(j) {
   markOpened(j);
 }
 
-const DECIDED = ['state', 'stage', 'applied_on', 'next_step', 'next_on', 'notes'];
+/** Counts a change made here as seen. If there were others in between, the page still has to load those. */
+export function sawChange(count) { if (count === S.changes + 1) S.changes = count; }
 /** Changes what you've decided about a job, shows it everywhere, and offers a way back. Returns what undoes it. */
 export async function track(job, change, done, { undo = true } = {}) {
   const j = jobs.find((x) => x.id === job.id) ?? job;
-  const before = Object.fromEntries(DECIDED.map((k) => [k, j[k]]));
   const list = view === 'jobs' ? shown() : [];
   const at = list.findIndex((x) => x.id === j.id);
   // Postings of the same ad go together, so hiding one hides them all.
@@ -313,6 +313,7 @@ export async function track(job, change, done, { undo = true } = {}) {
   changes++;
   Object.assign(j, r.job);
   S.planned = r.planned;
+  sawChange(r.changes);
   drawTop();
   if (view === 'applications') drawApplications();
   if (view === 'jobs' && $('list')) {
@@ -320,7 +321,7 @@ export async function track(job, change, done, { undo = true } = {}) {
     drawTools();
     drawList();
   }
-  const back = () => track(j, before, 'Undone.', { undo: false });
+  const back = () => track(j, r.undo, 'Undone.', { undo: false });
   if (done) toast(done, undo ? ['Undo', back] : null);
   return back;
 }
@@ -345,9 +346,10 @@ async function hideCompany(company) {
 
 /** Copies the link of every job in the list, one per line. */
 async function copyLinks(list) {
-  const links = list.map((j) => j.url).filter(Boolean);
+  const links = list.map((j) => j.share).filter(Boolean);
+  const personal = list.filter((j) => j.url && !j.share).length;
   await copyText(links.join('\n'));
-  toast(`Copied ${plural(links.length, 'link')}.`);
+  toast(`Copied ${plural(links.length, 'link')}.${personal ? ` ${plural(personal, 'link')} from alert emails left out, because they can say who you are.` : ''}`);
 }
 /** Copies the jobs in the list with their ads and your profile. Many careers pages can't be opened by an AI, so links alone aren't enough. */
 async function copyForAi(list) {
@@ -427,7 +429,8 @@ async function drawDetail() {
   const j = jobs.find((x) => x.id === picked);
   if (!j) { detailOf = null; box.replaceChildren(h('p', { class: 'soft' }, 'Pick a job on the left to read about it here.')); return; }
   const chips = (items) => h('div', { class: 'chips' }, items);
-  const before = jobs.find((x) => x.id !== j.id && x.state === 'applied' && x.company === j.company && x.title.toLowerCase() === j.title.toLowerCase());
+  // One can also be closed without ever applying to it.
+  const before = jobs.find((x) => x.id !== j.id && x.state === 'applied' && (x.applied_on || x.stage !== 'closed') && x.company === j.company && x.title.toLowerCase() === j.title.toLowerCase());
   const { years } = S.profile;
   const text = h('div', { class: 'text' }, descriptions.get(j.id) ?? 'Loading...');
   const same = detailOf === j.id;
@@ -472,7 +475,7 @@ async function drawDetail() {
 function adTextForm(j) {
   const box = h('textarea', { id: 'ad-text', rows: '5' });
   return h('form', { class: 'field', onsubmit: (e) => { e.preventDefault(); act(async () => {
-    await api('POST', 'jobs/text', { id: j.id, text: box.value });
+    sawChange((await api('POST', 'jobs/text', { id: j.id, text: box.value })).changes);
     descriptions.delete(j.id);
     detailOf = null;
     await loadJobs();
@@ -737,4 +740,5 @@ try {
   poll();
   setInterval(keepCurrent, 60_000);
   document.addEventListener('visibilitychange', keepCurrent);
+  window.addEventListener('focus', keepCurrent);
 } catch (e) { $('main').replaceChildren(h('p', { class: 'warn' }, e.message)); }

@@ -2,11 +2,12 @@
 import { askAi } from './ai.js';
 import { one } from './db.js';
 import { getProfile } from './engine.js';
+import { shareable } from './links.js';
 import { explain } from './match.js';
 import { getPrivate, setPrivate } from './private.js';
 import { skillSet } from './skills.js';
 import { factCheck, nameToHide, putBack, splitResume, tidyMarkers } from './tailor.js';
-import { dayOf } from './track.js';
+import { dayOf } from './text.js';
 
 const RULES = `Rules:
 - Use only facts from <me>. Never make up experience, numbers, employers or skills. When the ad wants something that isn't there, say so or leave it out.
@@ -75,8 +76,13 @@ export async function ask(job, { what, question = '', person, copy = false }) {
   return answer;
 }
 const newest = (answers) => Math.max(...Object.values(answers).map((a) => a.at));
-/** Answers given earlier about a job. */
-export const answersAbout = async (id) => (await getPrivate('asked', {}))[id] ?? {};
+/** The latest answers about a job, which can be kept under any of its ids. */
+export async function answersAbout(ids) {
+  const asked = await getPrivate('asked', {});
+  const latest = {};
+  for (const id of ids) for (const [what, a] of Object.entries(asked[id] ?? {})) if (!latest[what] || a.at > latest[what].at) latest[what] = a;
+  return latest;
+}
 
 const MOST_JOBS = 40;
 const ROOM = 90_000;
@@ -90,7 +96,7 @@ export async function forAi(ids) {
   const me = await aboutMe(profile, { quietly: true });
   const list = jobs.map((j, i) => {
     const { matched, missing } = explain({ reqs: JSON.parse(j.reqs) }, have);
-    return [`${i + 1}. ${j.title} at ${j.company}`, [j.location, j.posted && `posted ${dayOf(j.posted)}`, j.years !== null && `asks for ${j.years}+ years`].filter(Boolean).join(', '), j.url && `Link: ${j.url}`,
+    return [`${i + 1}. ${j.title} at ${j.company}`, [j.location, j.posted && `posted ${dayOf(j.posted)}`, j.years !== null && `asks for ${j.years}+ years`].filter(Boolean).join(', '), shareable(j) && `Link: ${shareable(j)}`,
       matched.length > 0 && `I have: ${matched.join(', ')}`, missing.length > 0 && `Missing: ${missing.join(', ')}`, j.description ? `Ad: ${j.description.replace(/\s*\n\s*/g, '\n').slice(0, room)}` : 'Ad: only the title is known.'].filter(Boolean).join('\n');
   });
   return {

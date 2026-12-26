@@ -55,7 +55,7 @@ Some careers sites refuse the app, and LinkedIn, Naukri and Indeed don't allow i
 
 It works with Gmail, Yahoo, iCloud, Zoho, Fastmail and other IMAP mailboxes, using an app password that you can cancel at any time. Outlook.com doesn't allow this, but you can forward its alerts to Gmail. The app looks at who sent your recent emails and their subjects, and opens only those from job sites or with words like "job alert" in the subject. Nothing is changed, sent or marked as read.
 
-These emails give only the title of a job. Paste the text of the ad at the bottom of that job, and the app can score it properly and an AI can help you apply.
+These emails give only the title of a job. Paste the text of the ad at the bottom of that job, and the app can score it properly and an AI can help you apply. Links in emails can hold your address or a key to your account, so the app never gives those to an AI.
 
 ## AI help with a job
 
@@ -94,8 +94,8 @@ Your resume's text, form answers, AI key and mail password are in `data/private.
 Once a day the app copies everything to `data/backups` and keeps the last seven days. To go back to a day:
 
 1. Stop the app.
-2. In `data`, delete `jobs.db-wal` and `jobs.db-shm` if they are there.
-3. Copy `backups/<day>.db` over `jobs.db`. If there is a `backups/<day>.private.json`, copy it over `private.json`.
+2. Move `jobs.db`, `jobs.db-wal`, `jobs.db-shm` and `private.json` from `data` to another folder, as far as they are there. That way you can still undo this.
+3. Copy `backups/<day>.db` to `data/jobs.db`. If there is a `backups/<day>.private.json`, copy it to `data/private.json`.
 4. Start the app.
 
 To move to another computer, copy the project without `node_modules`, then run `npm install` there. You'll have to enter the encrypted details again. The app keeps a file it can't open beside the new one, as `data/private.json.old-...`.

@@ -1,15 +1,15 @@
 // What happens after a job is found: your application, its next steps, and jobs you add yourself.
-import { createHash } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { all, one, run, saveJob } from './db.js';
 import { sameJob } from './engine.js';
 import { isGig } from './fit.js';
 import { getPage } from './http.js';
-import { linkedinJobId } from './linkedin.js';
+import { checkAddress, cleanLink, onLinkedin, sameByLink, webAddress } from './links.js';
 import { readPosting } from './match.js';
 import { isPlace, tidyPlace } from './places.js';
-import { adKey, groupRepeats } from './repeats.js';
+import { adKey, groupRepeats, mainOf } from './repeats.js';
 import { SOURCES, boardFromUrl } from './sources/index.js';
-import { companyKey, decodeEntities, htmlToText } from './text.js';
+import { companyKey, dayOf, decodeEntities, htmlToText } from './text.js';
 
 /** The stages of an application. "saved" is still to apply. The others belong to jobs you've applied to. */
 export const STAGES = { saved: 'To apply', applied: 'Applied', interview: 'Interviewing', offer: 'Offer', closed: 'Closed' };
@@ -18,8 +18,6 @@ const AFTER_APPLYING = ['applied', 'interview', 'offer', 'closed'];
 const FOLLOW_UP = 'Follow up';
 const FOLLOW_UP_DAYS = 9;
 
-/** A day in the calendar, such as "2027-01-04". Kept as text, so it's the same day in every time zone. */
-export const dayOf = (time = Date.now()) => { const d = new Date(time); return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((n) => String(n).padStart(2, '0')).join('-'); };
 const daysLater = (days, from) => { const d = new Date(from); d.setDate(d.getDate() + days); return dayOf(d); };
 const isDay = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s)) && new Date(s).toISOString().startsWith(s);
 
@@ -34,23 +32,40 @@ function checked(change) {
   return out;
 }
 
-/** Every posting of the same ad as this one. What you decide about one holds for all. */
-export function postingsOf(id) {
+/** Every id a job has or had: the postings of the same ad, and what they replaced. Its resume and answers can be kept under any of them. */
+export function idsOf(id) {
   const { ad_key } = one('SELECT ad_key FROM jobs WHERE id = ?', id) ?? {};
-  return ad_key ? all('SELECT id FROM jobs WHERE ad_key = ?', ad_key).map((r) => r.id) : [id];
+  const rows = ad_key ? all('SELECT id, formerly FROM jobs WHERE ad_key = ?', ad_key) : all('SELECT id, formerly FROM jobs WHERE id = ?', id);
+  return [...new Set([id, ...rows.flatMap((r) => [r.id, ...(r.formerly?.split('\n') ?? [])])])];
+}
+
+let changes = 0;
+/** Goes up with every change made here, so an open page can tell that an assistant changed something. */
+export const changeCount = () => changes;
+
+/** Notes written from `before`, when `now` may have been added to in the meantime. */
+function joinNotes(now, before, mine) {
+  const had = before.trim();
+  if (now === had || now === mine) return mine;
+  if (!had || now.startsWith(`${had}\n`)) return [mine, now.slice(had.length).trim()].filter(Boolean).join('\n');
+  throw new Error('These notes were changed somewhere else meanwhile. Copy what you wrote, then reload the page.');
 }
 
 /**
- * Changes what you've decided about a job. `ids` are the postings of one ad. Returns what is stored now.
- * What isn't mentioned follows from the new stage: applying, for example, plans a follow-up.
+ * Changes what you've decided about a job. `ids` are the postings of one ad. What isn't mentioned follows from the new
+ * stage: applying, for example, plans a follow-up. Returns what is stored now, and the change that would undo it.
  */
-export function track(ids, change, now = Date.now()) {
-  const old = one('SELECT * FROM jobs WHERE id = ?', String(ids[0]));
-  if (!old) throw new Error('That job is no longer stored');
+export function decide(ids, change, now = Date.now()) {
+  const rows = [...new Set(ids.map(String))].map((id) => one('SELECT * FROM jobs WHERE id = ?', id)).filter(Boolean);
+  if (!rows.length) throw new Error('That job is no longer stored');
+  const old = mainOf(rows);
   const given = checked(change);
+  if (given.notes !== undefined && change.notes_before !== undefined) given.notes = joinNotes(old.notes ?? '', String(change.notes_before ?? ''), given.notes ?? '') || null;
   const was = old.state === 'applied' ? old.stage ?? 'applied' : old.state;
   // "Applied" by itself doesn't undo an interview that's already noted.
-  const is = given.stage ?? (given.state === undefined || (given.state === 'applied' && old.state === 'applied') ? was : given.state);
+  let is = given.stage ?? (given.state === undefined || (given.state === 'applied' && old.state === 'applied') ? was : given.state);
+  // A plan or a note means that a job matters, and only saved jobs show those.
+  if (given.stage === undefined && given.state === undefined && (given.next_step || given.next_on ? ['', 'hidden'].includes(is) : given.notes && is === '')) is = 'saved';
   const applied = AFTER_APPLYING.includes(is);
   const next = { applied_on: old.applied_on, next_step: old.next_step, next_on: old.next_on, notes: old.notes };
   const nothingPlanned = { next_step: null, next_on: null };
@@ -58,14 +73,20 @@ export function track(ids, change, now = Date.now()) {
     if (is === 'applied') Object.assign(next, { next_step: FOLLOW_UP, next_on: daysLater(FOLLOW_UP_DAYS, now) });
     // Following up is over once they've replied.
     else if (!applied || is === 'closed' || old.next_step === FOLLOW_UP) Object.assign(next, nothingPlanned);
-    next.applied_on = applied ? old.applied_on ?? dayOf(now) : null;
+    // A job can be closed without ever applying to it, for example because its ad is gone.
+    const sent = AFTER_APPLYING.includes(was) && !(was === 'closed' && !old.applied_on);
+    next.applied_on = !applied ? null : sent ? old.applied_on : is === 'closed' ? null : dayOf(now);
   }
   const { stage: _, state: __, ...explicit } = given;
   Object.assign(next, explicit);
-  const row = { state: applied ? 'applied' : is, stage: applied ? is : null, state_at: is === was ? old.state_at : now, ...next };
-  for (const id of new Set(ids.map(String))) run('UPDATE jobs SET state = ?, stage = ?, state_at = ?, applied_on = ?, next_step = ?, next_on = ?, notes = ? WHERE id = ?', row.state, row.stage, row.state_at, row.applied_on, row.next_step, row.next_on, row.notes, id);
-  return row;
+  const job = { state: applied ? 'applied' : is, stage: applied ? is : null, state_at: is === was ? old.state_at : now, ...next };
+  for (const { id } of rows) run('UPDATE jobs SET state = ?, stage = ?, state_at = ?, applied_on = ?, next_step = ?, next_on = ?, notes = ? WHERE id = ?', job.state, job.stage, job.state_at, job.applied_on, job.next_step, job.next_on, job.notes, id);
+  changes++;
+  // Notes aren't part of it, because something may have been added to them by then.
+  const undo = Object.fromEntries(['state', 'stage', 'applied_on', 'next_step', 'next_on'].filter((x) => old[x] !== job[x]).map((x) => [x, old[x]]));
+  return { job, undo };
 }
+export const track = (ids, change, now) => decide(ids, change, now).job;
 
 const tracked = () => groupRepeats(all("SELECT * FROM jobs WHERE state IN ('saved', 'applied') ORDER BY applied_on DESC, company, title"));
 /** The days on which something is planned, one for each job, so the page can count what's due. */
@@ -84,17 +105,6 @@ export function applicationsCsv() {
 }
 
 // ---------- Jobs you add yourself ----------
-const NOT_VISITED = [['LinkedIn', /(?:^|\.)linkedin\.com$/], ['Naukri', /(?:^|\.)naukri\.com$/], ['Indeed', /(?:^|\.)indeed\.[a-z.]+$/], ['Glassdoor', /(?:^|\.)glassdoor\.[a-z.]+$/], ['Foundit', /(?:^|\.)foundit\.[a-z.]+$/], ['Instahyre', /(?:^|\.)instahyre\.com$/], ['Wellfound', /(?:^|\.)wellfound\.com$/]];
-// Addresses inside someone's own network aren't job ads, and shouldn't be fetched on the say-so of a link.
-const PRIVATE_ADDRESS = /^(?:\[|0\.|10\.|127\.|169\.254\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)|(?:^|\.)(?:localhost|local|internal|lan|home|arpa)$|^[^.]+$/i;
-
-function webAddress(link) {
-  let url;
-  try { url = new URL(/^[a-z][a-z0-9+.-]*:/i.test(link) ? link : `https://${link}`); } catch { throw new Error("That isn't a web address"); }
-  if (!['http:', 'https:'].includes(url.protocol) || PRIVATE_ADDRESS.test(url.hostname)) throw new Error("That isn't the address of a job ad");
-  return url;
-}
-
 /** The job a page describes in its own data for search engines, which most careers sites include. Null when there is none. */
 export function jobInPage(html) {
   let job = null;
@@ -147,35 +157,28 @@ async function adText(url) {
   return source?.describe && key ? (await source.describe({ key, url: url.href }, board)).description ?? '' : '';
 }
 
-// Links are often shared with extra details about where they came from.
-const TRACKING = /^(?:utm_\w+|gh_src|src|source|ref|referrer|trk|lever-\w+|fbclid|gclid)$/i;
-/** What matters of a link, to tell whether two lead to the same ad. */
-function plainLink(link) {
-  const id = linkedinJobId(link);
-  if (id) return `linkedin ${id}`;
-  try {
-    const url = new URL(link);
-    for (const k of [...url.searchParams.keys()]) if (TRACKING.test(k)) url.searchParams.delete(k);
-    return `${url.hostname.replace(/^www\./, '')}${url.pathname.replace(/\/+$/, '')}${url.search}`.toLowerCase();
-  } catch { return null; }
+const listed = () => all("SELECT id, company_id, company, title, location, url, linkedin, via, ad_key, state, stage FROM jobs WHERE open = 1 OR state IN ('saved', 'applied')");
+/** The job a link leads to, when the app has it, as what the form needs. */
+function knownAt(link) {
+  const job = listed().find((j) => sameByLink({ url: link, id: 'own:', company_id: 'own', company: '', via: 'own' }, j));
+  return job && { title: job.title, company: job.company, location: job.location, description: one('SELECT description FROM jobs WHERE id = ?', job.id).description, url: link };
 }
-const listed = () => all("SELECT id, company, title, location, url, linkedin FROM jobs WHERE open = 1 OR state IN ('saved', 'applied')");
-const leadsTo = (link) => { const plain = plainLink(link); return (j) => [j.url, j.linkedin].some((u) => u && plainLink(u) === plain); };
 
-/** Reads a job ad from its link, to fill in the form. */
-export async function readJobPage(link) {
-  const url = webAddress(link);
+/** Reads a job ad from its link, to fill in the form. `find` looks up what address a name has. */
+export async function readJobPage(link, { find } = {}) {
+  const { href } = webAddress(link);
   // The app may have it already, also from sites it doesn't visit.
-  const known = listed().find(leadsTo(url.href));
-  if (known) return { title: known.title, company: known.company, location: known.location, description: one('SELECT description FROM jobs WHERE id = ?', known.id).description, url: url.href };
-  const [site] = NOT_VISITED.find(([, host]) => host.test(url.hostname)) ?? [];
-  if (site) throw new Error(`The app doesn't visit ${site}. Fill in the title and company yourself.`);
+  const known = knownAt(href);
+  if (known) return known;
   let page;
-  try { page = await getPage(url.href, { tries: 1, timeout: 20_000 }); } catch (e) { throw new Error(`${e.message}. Fill in the title and company yourself.`); }
+  try { page = await getPage(href, { tries: 1, timeout: 20_000, allow: (url) => checkAddress(url, find) }); } catch (e) { throw new Error(`${e.message}. Fill in the title and company yourself.`); }
+  const url = new URL(page.address);
+  const there = knownAt(url.href);
+  if (there) return there;
   const inPage = jobInPage(page.html);
   const job = inPage?.title ? inPage : sharedAs(page.html);
   if (!job) throw new Error("That page doesn't say which job it's about. Fill in the title and company yourself.");
-  return { ...job, description: job.description || await adText(url).catch(() => ''), url: url.href };
+  return { ...job, description: job.description || await adText(url).catch(() => ''), url: cleanLink(url.href) };
 }
 
 /** Stores the text of an ad that the app couldn't read itself, so the job can be scored and an AI can help with it. */
@@ -186,6 +189,7 @@ export function setAdText(id, text) {
   if (description.length < 100) throw new Error('Paste the whole text of the ad');
   const { reqs, years } = readPosting(job.title, description);
   run('UPDATE jobs SET description = ?, reqs = ?, years = COALESCE(?, years), partial = 0, gig = ?, ad_key = ? WHERE id = ?', description, JSON.stringify(reqs), years, isGig(job.title, description) ? 1 : 0, adKey(job.company, job.title, description), id);
+  changes++;
 }
 
 /** Adds a job you found somewhere else, or finds it when the app already has it. */
@@ -194,18 +198,21 @@ export function addOwnJob({ url = '', title, company, location, description, sta
   const job = { title: line(title, 200), company: line(company, 120), location: tidyPlace(line(location, 160)), description: String(description ?? '').trim().slice(0, 60_000) };
   if (!job.title || !job.company) throw new Error('Fill in the title and the company');
   if (!STAGES[stage]) throw new Error('Unknown stage');
-  const link = String(url ?? '').trim() ? webAddress(String(url).trim()) : null;
+  const link = String(url ?? '').trim() ? cleanLink(webAddress(String(url).trim()).href) : '';
+  const mine = { ...job, id: `own:${randomBytes(8).toString('hex')}`, company_id: 'own', url: link, linkedin: onLinkedin(link) ? link : null, via: 'own' };
   const jobs = listed();
-  const same = jobs.filter((j) => companyKey(j.company) === companyKey(job.company) && sameJob(j, job));
-  const known = (link && jobs.find(leadsTo(link.href))) ?? (same.length === 1 ? same[0] : null);
-  const id = known?.id ?? `own:${createHash('sha1').update(link?.href ?? [job.company, job.title, job.location].join('|').toLowerCase()).digest('hex').slice(0, 16)}`;
+  // An application that's over doesn't stand in the way of applying again.
+  const alike = jobs.filter((j) => companyKey(j.company) === companyKey(job.company) && sameJob(j, job) && j.stage !== 'closed' && sameByLink(mine, j) !== false);
+  const known = jobs.find((j) => sameByLink(mine, j)) ?? (new Set(alike.map((j) => j.ad_key ?? j.id)).size === 1 ? alike[0] : null);
+  const id = known?.id ?? mine.id;
   if (!known) {
     const { reqs, years } = readPosting(job.title, job.description);
-    saveJob({ ...job, id, companyId: 'own', url: link?.href ?? '', posted: null, reqs, years, via: 'own', partial: !job.description, linkedin: link && NOT_VISITED[0][1].test(link.hostname) ? link.href : null, now });
+    saveJob({ ...mine, companyId: 'own', posted: null, reqs, years, partial: !job.description, now });
   } else if (job.description.length >= 100 && !one('SELECT description FROM jobs WHERE id = ?', id).description) setAdText(id, job.description);
+  const postings = known?.ad_key ? jobs.filter((j) => j.ad_key === known.ad_key) : [known ?? { ...mine, state: '' }];
   // Adding one that's tracked already only ever moves it forward.
-  const { state, stage: at } = one('SELECT state, stage FROM jobs WHERE id = ?', id);
+  const { state, stage: at } = mainOf(postings);
   const order = Object.keys(STAGES);
   const further = order.indexOf(stage) > order.indexOf(state === 'applied' ? at ?? 'applied' : state);
-  return { id, known: !!known, job: track(postingsOf(id), further ? { stage } : {}, now) };
+  return { id, known: !!known, job: track(postings.map((j) => j.id), further ? { stage } : {}, now) };
 }

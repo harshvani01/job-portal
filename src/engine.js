@@ -3,6 +3,7 @@ import { BY_NAME, directory, dropCompany, findCareersPage, idOf, searchDirectory
 import { all, getSetting, one, run, saveJob, setSetting, transaction } from './db.js';
 import { isGig } from './fit.js';
 import { BlockedError, NotFoundError, useStopSignal } from './http.js';
+import { sameByLink } from './links.js';
 import { readPosting, scoreJob } from './match.js';
 import { canBeSamePlace, placeFits, searchCountry, tidyPlace } from './places.js';
 import { adKey } from './repeats.js';
@@ -40,8 +41,14 @@ function explainError(e) {
 
 /** Whether two openings at one company can be the same job. */
 export const sameJob = (a, b) => titleKey(a.title) === titleKey(b.title) && canBeSamePlace(a.location, b.location);
-/** Of several rows about one job, what was decided last. Bringing a job back counts as a decision too. */
-const lastDecision = (rows) => rows.filter((r) => r.state || r.state_at).sort((a, b) => (b.state_at ?? 0) - (a.state_at ?? 0))[0] ?? { state: '', state_at: null };
+const KEPT = { applied: 2, saved: 1 };
+/**
+ * Of several rows about one job, what was decided. A job you saved or applied to isn't lost because you hid a copy of it.
+ * Otherwise the last decision counts, and bringing a job back is one too.
+ */
+const decisionOn = (rows) => rows.filter((r) => r.state || r.state_at).sort((a, b) => (KEPT[b.state] ?? 0) - (KEPT[a.state] ?? 0) || (b.state_at ?? 0) - (a.state_at ?? 0))[0] ?? { state: '', state_at: null };
+/** Whether a new ad with the same title can be the job someone added by hand. After a month, or once that application is over, it's another opening. */
+const stillStands = (j, now) => j.via !== 'own' || (j.stage !== 'closed' && j.first_seen > now - 30 * DAY);
 const latest = (rows, key) => rows.reduce((max, r) => (r[key] > (max ?? 0) ? r[key] : max), null);
 
 /** An ad posted again under a new number keeps what was decided about it before. */
@@ -49,7 +56,7 @@ function rememberAd(id) {
   const job = one('SELECT * FROM jobs WHERE id = ?', id);
   const rows = job.ad_key ? all('SELECT state, state_at, opened_at, offered_at FROM jobs WHERE ad_key = ?', job.ad_key) : [];
   if (rows.length < 2) return;
-  const last = lastDecision(rows);
+  const last = decisionOn(rows);
   // Saved and applied ads stay in the list by themselves, also after they close.
   const hide = !job.state && last.state === 'hidden';
   run('UPDATE jobs SET state = ?, state_at = ?, opened_at = ?, offered_at = ? WHERE id = ?', hide ? 'hidden' : job.state, hide ? last.state_at : job.state_at, latest(rows, 'opened_at'), latest(rows, 'offered_at'), id);
@@ -58,25 +65,30 @@ function rememberAd(id) {
 /**
  * A job can be known before its careers page is read, from an alert email or because someone added it. The posting then
  * replaces it and takes over what was decided about it. When several postings could be the one, they are all listed, so
- * one that nobody has touched is dropped and any other is kept beside them. Returns how many jobs would otherwise be counted as new twice.
+ * one that nobody has touched is dropped and any other is kept beside them. The posting remembers the id it replaced, because
+ * resumes and answers are kept under it. Returns how many jobs would otherwise be counted as new twice.
  */
 function joinAlerts(fresh, startedAt) {
   let counted = 0;
   const announced = new Set();
   const companies = new Set(fresh.map((j) => companyKey(j.company)));
-  const alerts = companies.size ? all("SELECT * FROM jobs WHERE via IN ('linkedin', 'email', 'own') AND open = 1").filter((a) => companies.has(companyKey(a.company))) : [];
+  const isFresh = (j) => fresh.some((f) => f.id === j.id);
+  const alerts = companies.size ? all("SELECT * FROM jobs WHERE via IN ('linkedin', 'email', 'own') AND open = 1").filter((a) => a.via === 'own' || companies.has(companyKey(a.company))) : [];
   const postings = alerts.length ? all("SELECT * FROM jobs WHERE via NOT IN ('linkedin', 'email', 'own') AND open = 1") : [];
   for (const a of alerts) {
-    const fits = postings.filter((j) => companyKey(j.company) === companyKey(a.company) && sameJob(a, j));
+    const own = a.via === 'own';
+    const linked = own ? postings.filter((j) => sameByLink(a, j)) : [];
+    const alike = (j) => companyKey(j.company) === companyKey(a.company) && sameJob(a, j) && (!own || (stillStands(a, startedAt) && isFresh(j) && sameByLink(a, j) === null));
+    const fits = linked.length ? linked : postings.filter(alike);
     if (!fits.length || (fits.length > 1 && (a.state || a.opened_at))) continue;
     // An alert from this same check has been counted already. One from an earlier check means the posting isn't new.
-    if (fits.some((j) => fresh.some((f) => f.id === j.id))) { if (a.first_seen >= startedAt) counted++; else if (fits.length === 1) announced.add(fits[0].id); }
+    if (fits.some(isFresh)) { if (a.first_seen >= startedAt) counted++; else if (fits.length === 1) announced.add(fits[0].id); }
     const today = getSetting('today');
     if (fits.length === 1) {
       const [j] = fits;
-      const last = lastDecision([a, j]);
-      run('UPDATE jobs SET state = ?, state_at = ?, stage = ?, applied_on = ?, next_step = ?, next_on = ?, notes = ?, opened_at = ?, offered_at = ?, linkedin = COALESCE(linkedin, ?), first_seen = min(first_seen, ?) WHERE id = ?',
-        last.state, last.state_at, last.stage ?? null, last.applied_on ?? null, last.next_step ?? null, last.next_on ?? null, [j.notes, a.notes].filter(Boolean).join('\n') || null, latest([a, j], 'opened_at'), latest([a, j], 'offered_at'), a.linkedin, a.first_seen, j.id);
+      const last = decisionOn([a, j]);
+      run('UPDATE jobs SET state = ?, state_at = ?, stage = ?, applied_on = ?, next_step = ?, next_on = ?, notes = ?, formerly = ?, opened_at = ?, offered_at = ?, linkedin = COALESCE(linkedin, ?), first_seen = min(first_seen, ?) WHERE id = ?',
+        last.state, last.state_at, last.stage ?? null, last.applied_on ?? null, last.next_step ?? null, last.next_on ?? null, [j.notes, a.notes].filter(Boolean).join('\n') || null, [j.formerly, a.id, a.formerly].filter(Boolean).join('\n'), latest([a, j], 'opened_at'), latest([a, j], 'offered_at'), a.linkedin, a.first_seen, j.id);
       if (today?.ids.includes(a.id)) setSetting('today', { ...today, ids: today.ids.map((x) => (x === a.id ? j.id : x)) });
     }
     run('DELETE FROM jobs WHERE id = ?', a.id);
@@ -264,7 +276,9 @@ export async function wideSearch() {
 export function importJobs(jobs, { everything = false, now = Date.now() } = {}) {
   const profile = getProfile();
   const byCompany = new Map();
-  for (const r of all(`SELECT id, company, title, location FROM jobs WHERE via NOT IN ('linkedin', 'email') AND open = 1`)) {
+  const others = all(`SELECT id, company_id, company, title, location, url, linkedin, via, stage, first_seen FROM jobs WHERE via NOT IN ('linkedin', 'email') AND open = 1`);
+  const added = others.filter((r) => r.via === 'own');
+  for (const r of others.filter((r) => stillStands(r, now))) {
     const k = companyKey(r.company);
     if (!byCompany.has(k)) byCompany.set(k, []);
     byCompany.get(k).push(r);
@@ -274,8 +288,9 @@ export function importJobs(jobs, { everything = false, now = Date.now() } = {}) 
   for (const j of jobs) {
     const site = j.site ?? 'linkedin';
     const same = byCompany.get(companyKey(j.company))?.filter((r) => sameJob(r, { ...j, location: j.location ?? '' })) ?? [];
+    if (added.some((r) => sameByLink(r, { linkedin: j.url }))) { out.matched++; continue; }
     // With several of the same title in one place there's no telling which one the email means, but all are listed.
-    if (same.length) { if (same.length === 1 && site === 'linkedin') run('UPDATE jobs SET linkedin = ? WHERE id = ?', j.url, same[0].id); out.matched++; continue; }
+    if (same.length) { if (same.length === 1 && site === 'linkedin') run('UPDATE jobs SET linkedin = COALESCE(linkedin, ?) WHERE id = ?', j.url, same[0].id); out.matched++; continue; }
     const id = `${site}:${j.id}`;
     if (run('UPDATE jobs SET last_seen = ? WHERE id = ?', now, id).changes) { out.known++; continue; }
     const location = tidyPlace(j.location || (j.remote ? 'Remote' : ''));
@@ -315,7 +330,7 @@ export function rankedJobs(profile = getProfile()) {
   const have = skillSet(profile.skills);
   const now = Date.now();
   return all(`SELECT ${COLUMNS} FROM jobs WHERE open = 1 OR state IN ('saved', 'applied')`).map(parse)
-    .filter((j) => j.state === 'saved' || j.state === 'applied' || (j.via !== 'own' && !isBlocked(j.company, profile) && (j.via === 'linkedin' || (j.via === 'email' ? fromEmailSuits : suits)(j, profile))))
+    .filter((j) => j.state === 'saved' || j.state === 'applied' || (j.via === 'own' ? j.state === 'hidden' : !isBlocked(j.company, profile) && (j.via === 'linkedin' || (j.via === 'email' ? fromEmailSuits : suits)(j, profile))))
     .map((j) => ({ ...j, score: scoreJob(j, profile, have, now) }))
     .sort((a, b) => b.score - a.score || (b.posted ?? 0) - (a.posted ?? 0));
 }

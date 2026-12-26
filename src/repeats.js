@@ -11,6 +11,8 @@ export function adKey(company, title, description) {
 
 // What you decided about one posting of an ad holds for all of them.
 const RANK = { applied: 3, saved: 2, hidden: 1, '': 0 };
+/** The posting that holds what you decided about an ad. */
+export const mainOf = (list) => list.reduce((a, b) => (RANK[b.state] > RANK[a.state] ? b : a));
 
 /** Folds postings of the same ad into one job, with the others listed under `repeats`. Keeps the order given. */
 export function groupRepeats(jobs) {
@@ -20,7 +22,7 @@ export function groupRepeats(jobs) {
     if (groups.has(key)) groups.get(key).push(j); else groups.set(key, [j]);
   }
   return [...groups.values()].map((list) => {
-    const main = list.reduce((a, b) => (RANK[b.state] > RANK[a.state] ? b : a));
+    const main = mainOf(list);
     return { ...main, repeats: list.filter((j) => j !== main) };
   });
 }
