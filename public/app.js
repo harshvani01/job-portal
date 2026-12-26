@@ -407,10 +407,11 @@ function pick(id, open = false) {
   if (open) $('detail').classList.add('open');
 }
 
-// The job on the right. Its two panels with things to fill in stay the same as long as that job is shown.
+// The job on the right. The parts with things to fill in stay the same as long as that job is shown.
 let detailOf = null;
 let panel = null;
 let tracker = null;
+let paste = null;
 let buttons = null;
 const actions = (j) => [jobLink(j, 'Open job post', { class: 'primary' }),
   h('button', { 'aria-pressed': String(j.state === 'saved'), onclick: act(() => save(j)) }, j.state === 'saved' ? 'Saved' : 'Save'),
@@ -429,9 +430,9 @@ async function drawDetail() {
   const keep = same ? box.scrollTop : 0;
   const tracked = !!stageOf(j);
   if (same && tracked) tracker?.sync();
-  // Someone may be typing in one of the panels. Drawing everything again would take the cursor away.
-  if (same && tracked === !!tracker && [tracker?.el, panel].some((el) => el?.contains(document.activeElement))) return fill(buttons, actions(j));
-  if (!same) panel = applyPanel(j);
+  // Someone may be typing in one of those parts. Drawing everything again would take the cursor away.
+  if (same && tracked === !!tracker && [tracker?.el, panel, paste].some((el) => el?.contains(document.activeElement))) return fill(buttons, actions(j));
+  if (!same) { panel = applyPanel(j); paste = h('div', {}); }
   tracker = tracked ? (same && tracker) || trackPanel(j) : null;
   fill(box,
     h('button', { class: 'quiet back', onclick: () => box.classList.remove('open') }, 'Back to the list'),
@@ -449,16 +450,31 @@ async function drawDetail() {
     (j.backup || (j.linkedin && j.via !== 'linkedin')) && h('p', { class: 'links soft' }, j.backup && link(j.backup, 'Backup link, if the post does not open'), j.linkedin && j.via !== 'linkedin' && link(j.linkedin, 'Also on LinkedIn')),
     j.repeats.length > 0 && h('div', {}, h('p', { class: 'soft' }, `The same ad is posted ${j.repeats.length + 1} times. The others:`), h('p', { class: 'links' }, j.repeats.map((r) => link(r.url, [r.ref && `ID ${r.ref}`, r.location].filter(Boolean).join(', '))))),
     panel,
-    h('section', {}, h('h3', {}, 'About the job'), text));
+    h('section', {}, h('h3', {}, 'About the job'), text, paste));
   box.scrollTop = keep;
   detailOf = j.id;
   if (!descriptions.has(j.id)) {
     try {
       const { description } = await api('GET', `jobs/${encodeURIComponent(j.id)}`);
       if (description) descriptions.set(j.id, description);
-      text.textContent = description || (j.via === 'linkedin' ? 'LinkedIn alerts give only the title. Open the post to read the rest.' : j.via === 'own' ? 'You added this job without its text.' : 'The description will be read at the next check. Open the post to read it now.');
+      const byHand = !description && ['linkedin', 'email', 'own'].includes(j.via);
+      text.textContent = description || (j.via === 'own' ? 'You added this job without its text.' : byHand ? 'Alert emails give only the title. Open the post to read the rest.' : 'The description will be read at the next check. Open the post to read it now.');
+      if (byHand && picked === j.id && !paste.hasChildNodes()) paste.append(adTextForm(j));
     } catch (e) { text.textContent = e.message; }
   }
+}
+
+/** A place for the text of an ad that the app can't read itself. */
+function adTextForm(j) {
+  const box = h('textarea', { id: 'ad-text', rows: '5' });
+  return h('form', { class: 'field', onsubmit: (e) => { e.preventDefault(); act(async () => {
+    await api('POST', 'jobs/text', { id: j.id, text: box.value });
+    descriptions.delete(j.id);
+    detailOf = null;
+    await loadJobs();
+    toast('Saved. The score now counts the whole ad.');
+  })({ currentTarget: e.submitter }); } },
+  h('label', {}, 'Text of the ad', box), h('p', { class: 'soft' }, 'Paste it here, and the app can score the job and an AI can help you apply.'), h('div', {}, h('button', {}, 'Save the text')));
 }
 
 function nothing() {

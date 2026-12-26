@@ -82,6 +82,7 @@ function fromText(text) {
 }
 
 /** Jobs listed in a LinkedIn alert email, given as .eml, HTML or plain text. */
+export const linkedinJobId = (link) => JOB_LINK.exec(link)?.[1] ?? null;
 export function readAlert(raw) {
   let input = String(raw);
   let html = '';

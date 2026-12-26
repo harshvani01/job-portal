@@ -61,8 +61,8 @@ const TOOLS = [
     },
   },
   {
-    name: 'add_job', title: 'Add a job', description: 'Adds a job that was found somewhere else, to track it here.', input: { title: text('The job title.'), company: text('The company.'), link: text('The address of the ad.'), place: text('Where it is.'), stage: text('saved when left out.', { enum: Object.keys(STAGES) }) }, required: ['title', 'company'],
-    run: ({ title, company, link = '', place = '', stage }) => { const { id, known, job } = addOwnJob({ title, company, url: link, location: place, stage }); return { id, already_there: known, stage: STAGE_OF(job) }; },
+    name: 'add_job', title: 'Add a job', description: 'Adds a job that was found somewhere else, to track it here.', input: { title: text('The job title.'), company: text('The company.'), link: text('The address of the ad.'), place: text('Where it is.'), ad_text: text('The full text of the ad, when you have it, so the job can be scored.'), stage: text('saved when left out.', { enum: Object.keys(STAGES) }) }, required: ['title', 'company'],
+    run: ({ title, company, link = '', place = '', ad_text = '', stage }) => { const { id, known, job } = addOwnJob({ title, company, url: link, location: place, description: ad_text, stage }); return { id, already_there: known, stage: STAGE_OF(job) }; },
   },
   {
     name: 'add_companies', title: 'Follow companies', online: true, description: 'Follows more companies. Their careers pages are looked up by name and checked every day.', input: { names: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 200, description: 'Company names or links to their careers pages.' } }, required: ['names'],

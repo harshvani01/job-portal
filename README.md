@@ -42,7 +42,7 @@ Keep the `127.0.0.1` part. The app has no login, so without it anyone on your ne
   - **Applying**, on each job, has messages for asking someone there to refer you, questions for an AI, a resume for that job, and links to look up pay, reviews and interview questions.
   - An ad that a company posts several times is shown once, with links to the others.
   - Keys: J and K move, O opens, S saves, A marks as applied, H hides, / searches.
-- **Applications:** the jobs you saved or applied to, from "To apply" to "Offer". When you mark a job as applied, the app plans a follow-up nine days later and writes the message for you. What's due shows at the top of the page and in the morning notification. You can add jobs you found elsewhere, and download everything as a spreadsheet.
+- **Applications:** the jobs you saved or applied to, from "To apply" to "Offer". When you mark a job as applied, the app plans a follow-up nine days later and writes the message for you. What's due shows at the top of the page and in the morning notification. You can add jobs you found elsewhere, and download everything as a spreadsheet. The link fills in the rest of the form, except for sites that don't allow it, such as LinkedIn.
 - **Companies:** type or paste any number of names or careers links. The app matches them to a list of about 22,000 careers pages, and looks for the rest on the companies' own websites. A company it can't read is followed by name, and its jobs come in from job boards and alert emails. You can also run a wide search across about 13,000 more companies. It takes around 30 minutes and can be stopped and continued. When a site suddenly lists far fewer jobs than before, the app warns you that the site may have changed.
 - **Skills:** how many more good matches each missing skill would give you.
 - **Alerts:** connect a mailbox, and the app reads your job alert emails with every check. See below.
@@ -54,6 +54,8 @@ Keep the `127.0.0.1` part. The app has no login, so without it anyone on your ne
 Some careers sites refuse the app, and LinkedIn, Naukri and Indeed don't allow it. All of them will email you new jobs, so the app reads those emails instead.
 
 It works with Gmail, Yahoo, iCloud, Zoho, Fastmail and other IMAP mailboxes, using an app password that you can cancel at any time. Outlook.com doesn't allow this, but you can forward its alerts to Gmail. The app looks at who sent your recent emails and their subjects, and opens only those from job sites or with words like "job alert" in the subject. Nothing is changed, sent or marked as read.
+
+These emails give only the title of a job. Paste the text of the ad at the bottom of that job, and the app can score it properly and an AI can help you apply.
 
 ## AI help with a job
 

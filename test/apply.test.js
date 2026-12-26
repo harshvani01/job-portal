@@ -11,11 +11,11 @@ const db = await import('../src/db.js');
 const { connectAi } = await import('../src/ai.js');
 const { answersAbout, ask, forAi } = await import('../src/ask.js');
 const { addMany } = await import('../src/companies.js');
-const { checkAll, rankedJobs } = await import('../src/engine.js');
+const { checkAll, importJobs, rankedJobs } = await import('../src/engine.js');
 const { jobList } = await import('../src/list.js');
 const { setPrivate } = await import('../src/private.js');
 const { createServer } = await import('../src/server.js');
-const { addOwnJob, applicationsCsv, dueSteps, jobInPage, plannedDays, postingsOf, readJobPage, track } = await import('../src/track.js');
+const { addOwnJob, applicationsCsv, dueSteps, jobInPage, plannedDays, postingsOf, readJobPage, setAdText, sharedAs, track } = await import('../src/track.js');
 const { upkeep } = await import('../src/upkeep.js');
 const realFetch = globalThis.fetch;
 after(() => { globalThis.fetch = realFetch; db.close(); rmSync(dir, { recursive: true, force: true }); });
@@ -93,6 +93,35 @@ test('fills in a job from the data in its page, and stays away from other addres
   for (const site of ['https://www.linkedin.com/jobs/view/1', 'https://in.indeed.com/viewjob?jk=1', 'https://www.naukri.com/job-listings-1']) await assert.rejects(readJobPage(site), /doesn't visit/);
   for (const inside of ['http://localhost:4321/api/state', 'http://127.0.0.1/', 'http://2130706433/', 'http://192.168.1.1/', 'http://[::1]/', 'http://router/', 'http://printer.local/', 'file:///C:/Windows/win.ini', 'javascript:alert(1)']) await assert.rejects(readJobPage(inside), /isn't the address of a job ad/, inside);
   assert.equal(asked.length, 2);
+});
+
+test('fills in what it can from a page without that data, and nothing from one that is not an ad', async () => {
+  const page = (heading, meta = {}) => `<head><title>${heading}</title>${Object.entries(meta).map(([k, v]) => `<meta content="${v}" property='og:${k}'>`).join('')}</head>`;
+  const found = (...of) => { const r = sharedAs(page(...of)); return r && [r.title, r.company, r.location]; };
+  assert.deepEqual(found('Job Application for Backend Engineer at Glean', { title: 'Backend Engineer', description: 'Bangalore, India' }), ['Backend Engineer', 'Glean', 'Bangalore, India']);
+  assert.deepEqual(found('Job Application for Backend Engineer at Glean'), ['Backend Engineer', 'Glean', '']);
+  assert.deepEqual(found('x', { title: 'ML Engineer - Siri - Jobs - Careers at Apple', description: 'Apply for an ML Engineer job at Apple in India.' }), ['ML Engineer - Siri', 'Apple', '']);
+  assert.deepEqual(found('Oracle', { title: 'R&amp;D Engineer', site_name: 'Oracle' }), ['R&D Engineer', 'Oracle', '']);
+  for (const other of ['Job Details | Atlassian', 'Acme Careers - Open Roles', 'Search Jobs - India - Careers at Apple', 'Just a moment...', 'Home', '']) assert.equal(found(other), null, other);
+
+  globalThis.fetch = async (url) => reply(String(url).startsWith('https://boards-api.greenhouse.io/v1/boards/glean/jobs/4006731005') ? { content: '&lt;p&gt;Go and Kubernetes&lt;/p&gt;' } : page('Job Application for Backend Engineer at Glean'));
+  assert.equal((await readJobPage('https://job-boards.greenhouse.io/glean/jobs/4006731005?gh_src=1')).description, 'Go and Kubernetes', 'the text comes from the hiring system');
+});
+
+test('recognises a link to a job it has, and takes the text of an ad it cannot read', async () => {
+  const id = addJob('Acme');
+  db.run("UPDATE jobs SET url = 'https://www.acme.test/jobs/view?id=7' WHERE id = ?", id);
+  importJobs([{ id: '4100000001', title: 'Platform Engineer', company: 'Initech', location: 'Pune, India', url: 'https://www.linkedin.com/jobs/view/4100000001' }]);
+  assert.match((await readJobPage('acme.test/jobs/view/?id=7&utm_source=linkedin')).description, /thousands of machines/);
+  await assert.rejects(readJobPage('https://acme.test/jobs/view?id=8'), 'another id is another job');
+  const shared = 'https://in.linkedin.com/jobs/view/platform-engineer-at-initech-4100000001?refId=x&trackingId=y';
+  assert.equal((await readJobPage(shared)).company, 'Initech');
+  assert.throws(() => setAdText('linkedin:4100000001', 'Too short'), /whole text/);
+
+  const added = addOwnJob({ url: shared, title: 'Whatever', company: 'I typed', description: TEXT.repeat(2) });
+  assert.deepEqual([added.id, added.known], ['linkedin:4100000001', true]);
+  const job = jobList().jobs.find((j) => j.id === added.id);
+  assert.deepEqual([job.title, job.state, job.partial, job.years, job.matched.length], ['Platform Engineer', 'saved', false, 4, 2], 'scored on the whole ad from now on');
 });
 
 test('a job you add gives way to the real posting once its careers page is read', async () => {

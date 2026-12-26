@@ -73,18 +73,18 @@ function addForm() {
   const [place, placeField] = box('Place');
   const stage = h('select', { 'aria-label': 'Stage' }, Object.entries(STAGES).map(([k, name]) => h('option', { value: k }, name)));
   const note = h('p', { class: 'soft', role: 'status' });
-  let description = '';
+  const text = h('textarea', { rows: '4', placeholder: 'Paste it here, and the app can score the job and an AI can help you apply' });
   const read = act(async () => {
     if (!url.value.trim()) throw new Error('Paste the link first.');
     note.textContent = 'Reading the ad...';
     try {
       const j = await api('POST', 'jobs/read', { url: url.value.trim() });
-      title.value = j.title; company.value = j.company || company.value; place.value = j.location || place.value; description = j.description;
-      note.textContent = 'Filled in from the ad. Check it, then press Add.';
+      title.value = j.title; company.value = j.company || company.value; place.value = j.location || place.value; text.value = j.description || text.value;
+      note.textContent = `Filled in from the ad. Check it, then press Add.${j.description ? '' : " The app couldn't read the text of the ad, so paste that too if you can."}`;
     } catch (e) { note.textContent = e.message; title.focus(); }
   });
   return h('form', { class: 'panel pad', onsubmit: (e) => { e.preventDefault(); act(async () => {
-    const r = await api('POST', 'jobs', { url: url.value.trim(), title: title.value, company: company.value, location: place.value, description, stage: stage.value });
+    const r = await api('POST', 'jobs', { url: url.value.trim(), title: title.value, company: company.value, location: place.value, description: text.value, stage: stage.value });
     S.planned = r.planned;
     form = null;
     await loadJobs();
@@ -92,7 +92,7 @@ function addForm() {
   })({ currentTarget: e.submitter }); } },
     h('p', { class: 'soft' }, 'For a job you found somewhere else, so that all your applications are in one place.'),
     h('div', { class: 'row end' }, urlField, h('button', { type: 'button', onclick: read }, 'Fill in from the link')), note,
-    h('div', { class: 'row end' }, titleField, companyField, placeField), h('div', { class: 'row' }, h('label', { class: 'pickone' }, h('span', {}, 'Stage'), stage)),
+    h('div', { class: 'row end' }, titleField, companyField, placeField), h('div', { class: 'field' }, h('label', {}, 'Text of the ad (optional)', text)), h('div', { class: 'row' }, h('label', { class: 'pickone' }, h('span', {}, 'Stage'), stage)),
     h('div', { class: 'row' }, h('button', { class: 'primary' }, 'Add'), h('button', { type: 'button', class: 'quiet', onclick: () => { form = null; draw(); } }, 'Cancel')));
 }
 

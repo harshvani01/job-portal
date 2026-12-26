@@ -2,11 +2,14 @@
 import { createHash } from 'node:crypto';
 import { all, one, run, saveJob } from './db.js';
 import { sameJob } from './engine.js';
+import { isGig } from './fit.js';
 import { getPage } from './http.js';
+import { linkedinJobId } from './linkedin.js';
 import { readPosting } from './match.js';
-import { tidyPlace } from './places.js';
-import { groupRepeats } from './repeats.js';
-import { companyKey, htmlToText } from './text.js';
+import { isPlace, tidyPlace } from './places.js';
+import { adKey, groupRepeats } from './repeats.js';
+import { SOURCES, boardFromUrl } from './sources/index.js';
+import { companyKey, decodeEntities, htmlToText } from './text.js';
 
 /** The stages of an application. "saved" is still to apply. The others belong to jobs you've applied to. */
 export const STAGES = { saved: 'To apply', applied: 'Applied', interview: 'Interviewing', offer: 'Offer', closed: 'Closed' };
@@ -114,16 +117,75 @@ export function jobInPage(html) {
   };
 }
 
+// The heading of a page about something else, such as a list of jobs or a sign-in page.
+const NOT_A_TITLE = /\b(?:careers?|jobs?|open (?:roles|positions)|just a moment|access denied|not found|sign in|log ?in)\b|^(?:home|search)$/i;
+/** The job a page is about, going by what it says about itself for sharing. Many sites give little else without a browser. */
+export function sharedAs(html) {
+  const meta = {};
+  for (const [tag] of html.matchAll(/<meta\b[^<>]*>/gi)) {
+    const value = (name) => { const m = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i').exec(tag); return decodeEntities(m?.[1] ?? m?.[2] ?? '').replace(/\s+/g, ' ').trim(); };
+    meta[(value('property') || value('name')).toLowerCase()] ??= value('content');
+  }
+  const heading = decodeEntities(/<title\b[^<>]*>([^<]*)/i.exec(html)?.[1] ?? '').replace(/\s+/g, ' ').trim();
+  const about = meta['og:title'] || heading;
+  const company = meta['og:site_name'] || (/\b(?:careers|jobs) at (.+)$/i.exec(about) ?? / at ([^|–—]+)$/.exec(heading))?.[1].trim() || '';
+  // "Engineer - Jobs - Careers at Acme" is about the job "Engineer".
+  const parts = about.split(/\s+[|–—-]\s+/);
+  while (parts.length > 1 && (/\b(?:jobs?|careers?)\b/i.test(parts.at(-1)) || companyKey(parts.at(-1)) === companyKey(company))) parts.pop();
+  let title = parts.join(' - ').replace(/^job application for /i, '');
+  if (company && title.endsWith(` at ${company}`)) title = title.slice(0, -company.length - 4);
+  const place = meta['og:description'] ?? '';
+  return !title || NOT_A_TITLE.test(title) || companyKey(title) === companyKey(company) ? null : { title, company, location: isPlace(place) ? place : '', description: '' };
+}
+
+/** The text of an ad whose page is empty without a browser, from the hiring system behind it. */
+async function adText(url) {
+  const board = boardFromUrl(url.href);
+  const [, inPath, atEnd] = /\/jobs?\/(\d+)|\/(\d{6,})(?=[/-]|$)/.exec(url.pathname) ?? [];
+  const key = url.searchParams.get('token') ?? inPath ?? atEnd;
+  const source = SOURCES[board?.ats];
+  return source?.describe && key ? (await source.describe({ key, url: url.href }, board)).description ?? '' : '';
+}
+
+// Links are often shared with extra details about where they came from.
+const TRACKING = /^(?:utm_\w+|gh_src|src|source|ref|referrer|trk|lever-\w+|fbclid|gclid)$/i;
+/** What matters of a link, to tell whether two lead to the same ad. */
+function plainLink(link) {
+  const id = linkedinJobId(link);
+  if (id) return `linkedin ${id}`;
+  try {
+    const url = new URL(link);
+    for (const k of [...url.searchParams.keys()]) if (TRACKING.test(k)) url.searchParams.delete(k);
+    return `${url.hostname.replace(/^www\./, '')}${url.pathname.replace(/\/+$/, '')}${url.search}`.toLowerCase();
+  } catch { return null; }
+}
+const listed = () => all("SELECT id, company, title, location, url, linkedin FROM jobs WHERE open = 1 OR state IN ('saved', 'applied')");
+const leadsTo = (link) => { const plain = plainLink(link); return (j) => [j.url, j.linkedin].some((u) => u && plainLink(u) === plain); };
+
 /** Reads a job ad from its link, to fill in the form. */
 export async function readJobPage(link) {
   const url = webAddress(link);
+  // The app may have it already, also from sites it doesn't visit.
+  const known = listed().find(leadsTo(url.href));
+  if (known) return { title: known.title, company: known.company, location: known.location, description: one('SELECT description FROM jobs WHERE id = ?', known.id).description, url: url.href };
   const [site] = NOT_VISITED.find(([, host]) => host.test(url.hostname)) ?? [];
   if (site) throw new Error(`The app doesn't visit ${site}. Fill in the title and company yourself.`);
   let page;
   try { page = await getPage(url.href, { tries: 1, timeout: 20_000 }); } catch (e) { throw new Error(`${e.message}. Fill in the title and company yourself.`); }
-  const job = jobInPage(page.html);
-  if (!job?.title) throw new Error("That page doesn't say which job it's about. Fill in the title and company yourself.");
-  return { ...job, url: url.href };
+  const inPage = jobInPage(page.html);
+  const job = inPage?.title ? inPage : sharedAs(page.html);
+  if (!job) throw new Error("That page doesn't say which job it's about. Fill in the title and company yourself.");
+  return { ...job, description: job.description || await adText(url).catch(() => ''), url: url.href };
+}
+
+/** Stores the text of an ad that the app couldn't read itself, so the job can be scored and an AI can help with it. */
+export function setAdText(id, text) {
+  const job = one('SELECT company, title FROM jobs WHERE id = ?', id);
+  if (!job) throw new Error('That job is no longer stored');
+  const description = String(text ?? '').trim().slice(0, 60_000);
+  if (description.length < 100) throw new Error('Paste the whole text of the ad');
+  const { reqs, years } = readPosting(job.title, description);
+  run('UPDATE jobs SET description = ?, reqs = ?, years = COALESCE(?, years), partial = 0, gig = ?, ad_key = ? WHERE id = ?', description, JSON.stringify(reqs), years, isGig(job.title, description) ? 1 : 0, adKey(job.company, job.title, description), id);
 }
 
 /** Adds a job you found somewhere else, or finds it when the app already has it. */
@@ -132,13 +194,14 @@ export function addOwnJob({ url = '', title, company, location, description, sta
   const job = { title: line(title, 200), company: line(company, 120), location: tidyPlace(line(location, 160)), description: String(description ?? '').trim().slice(0, 60_000) };
   if (!job.title || !job.company) throw new Error('Fill in the title and the company');
   const link = String(url ?? '').trim() ? webAddress(String(url).trim()) : null;
-  const same = all('SELECT id, company, title, location, url FROM jobs WHERE open = 1').filter((j) => (link && j.url === link.href) || (companyKey(j.company) === companyKey(job.company) && sameJob(j, job)));
-  const known = same.find((j) => link && j.url === link.href) ?? (same.length === 1 ? same[0] : null);
+  const jobs = listed();
+  const same = jobs.filter((j) => companyKey(j.company) === companyKey(job.company) && sameJob(j, job));
+  const known = (link && jobs.find(leadsTo(link.href))) ?? (same.length === 1 ? same[0] : null);
   const id = known?.id ?? `own:${createHash('sha1').update(link?.href ?? [job.company, job.title, job.location].join('|').toLowerCase()).digest('hex').slice(0, 16)}`;
   if (!known) {
     const { reqs, years } = readPosting(job.title, job.description);
     saveJob({ ...job, id, companyId: 'own', url: link?.href ?? '', posted: null, reqs, years, via: 'own', partial: !job.description, linkedin: link && NOT_VISITED[0][1].test(link.hostname) ? link.href : null, now });
-  }
+  } else if (job.description.length >= 100 && !one('SELECT description FROM jobs WHERE id = ?', id).description) setAdText(id, job.description);
   // Adding one that's tracked already only ever moves it forward.
   const { state, stage: at } = one('SELECT state, stage FROM jobs WHERE id = ?', id);
   const order = Object.keys(STAGES);

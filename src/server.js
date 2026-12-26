@@ -24,7 +24,7 @@ import { careersUrl } from './sources/index.js';
 import { guessName, hasName, madeResume, makeResume, prepare, resumeFileName } from './tailor.js';
 import { companyKey } from './text.js';
 import { getDaily, isDue, nextCheck, seenToday, setDaily, tick, updateToday } from './today.js';
-import { addOwnJob, applicationsCsv, dayOf, dueSteps, plannedDays, readJobPage, track } from './track.js';
+import { addOwnJob, applicationsCsv, dayOf, dueSteps, plannedDays, readJobPage, setAdText, track } from './track.js';
 import { backupStatus, upkeep } from './upkeep.js';
 import { ON_WINDOWS, notify, setStartsWithWindows, startsWithWindows } from './windows.js';
 
@@ -163,6 +163,7 @@ async function api(req, url) {
     }
     case 'POST /api/jobs': { const job = await json(req); return tell(() => ({ ...addOwnJob(job), planned: plannedDays() })); }
     case 'POST /api/jobs/read': return told(readJobPage(String((await json(req)).url ?? '')));
+    case 'POST /api/jobs/text': { const { id: job, text } = await json(req); tell(() => setAdText(String(job), text)); return { ok: true }; }
     case 'GET /api/applications.csv': return new Download(`Applications ${dayOf()}.csv`, Buffer.from(applicationsCsv()), 'text/csv; charset=utf-8');
     case 'POST /api/for-ai': { const { ids } = await json(req); need(Array.isArray(ids), 'Unknown jobs'); return told(forAi(ids)); }
     case 'GET /api/ask/:id': return answersAbout(id);

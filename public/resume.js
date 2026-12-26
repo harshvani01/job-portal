@@ -86,7 +86,7 @@ export function resumePart(j) {
     fill(box, r === 'working' ? h('p', { class: 'soft', role: 'status' }, 'Adapting your resume to this ad. This can take a minute or two.')
       : r ? [result(j, r, make('Make it again', 'quiet')), nameLine(draw, 'name-for-resume')]
         : !setup ? h('p', { class: 'soft' }, 'Loading...')
-          : j.partial || ['email', 'linkedin'].includes(j.via) ? h('p', { class: 'soft' }, "The app doesn't have this ad's text, so it can't adapt your resume to it.")
+          : j.partial ? h('p', { class: 'soft' }, ['careers', 'board'].includes(j.via) ? "The app hasn't read this ad's text yet, so it can't adapt your resume to it." : 'The app doesn\'t have this ad\'s text. Paste it under "About the job", and an AI can adapt your resume to it.')
             : [h('p', { class: 'soft' }, "An AI can adapt your resume to this ad, using only what's already in it."), nameLine(draw, 'name-for-resume'), h('div', {}, make('Make the resume')), setup.ai.connected && setup.resume && whatIsSent(j)]);
   };
   current = { id: j.id, draw };
