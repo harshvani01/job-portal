@@ -4,6 +4,7 @@ import { BlockList, isIP } from 'node:net';
 import { tidyAddress } from './alerts.js';
 import { linkedinJobId } from './linkedin.js';
 import { companyKey } from './text.js';
+import { titleKey } from './titles.js';
 
 const NOT_VISITED = [['LinkedIn', /(?:^|\.)(?:linkedin\.com|lnkd\.in)$/], ['Naukri', /(?:^|\.)naukri\.com$/], ['Indeed', /(?:^|\.)indeed\.[a-z.]+$/], ['Glassdoor', /(?:^|\.)glassdoor\.[a-z.]+$/], ['Foundit', /(?:^|\.)foundit\.[a-z.]+$/], ['Instahyre', /(?:^|\.)instahyre\.com$/], ['Wellfound', /(?:^|\.)wellfound\.com$/]];
 // Addresses inside someone's own network aren't job ads, and shouldn't be read on the say-so of a link.
@@ -48,8 +49,9 @@ function plainLink(link) {
   if (id) return `linkedin ${id}`;
   if (!URL.canParse(link)) return null;
   const url = withoutTracking(tidyAddress(link) ?? link, { sources: true });
-  // Some careers sites keep the job after the "#".
-  return `${hostOf(url).replace(/^www\./, '')}${url.pathname.replace(/\/+$/, '')}${url.search}${/[\d/]/.test(url.hash) ? url.hash : ''}`;
+  // Some careers sites name the job after the "#". These only say where on the page to start.
+  const place = /^#(?:apply|content|details?|description|main|overview|top)?$/i.test(url.hash) ? '' : url.hash;
+  return `${hostOf(url).replace(/^www\./, '')}${url.pathname.replace(/\/+$/, '')}${url.search}${place}`;
 }
 const linksOf = (j) => [j.url, j.linkedin].filter(Boolean).map(plainLink).filter(Boolean);
 export const onLinkedin = (link) => URL.canParse(link) && NOT_VISITED[0][1].test(hostOf(new URL(link)));
@@ -62,7 +64,9 @@ const hasNumber = (link, ref) => !!ref && ref.length > 4 && /\d/.test(ref) && ne
 /** Whether two jobs are the same ad, going by their links: true, false, or null when the links don't tell. */
 export function sameByLink(a, b) {
   const theirs = linksOf(b);
-  if (linksOf(a).some((l) => theirs.includes(l))) return true;
+  const shared = linksOf(a).find((l) => theirs.includes(l));
+  // A small company can have all its jobs on one page. Without a number in the link, the titles have to agree too.
+  if (shared) return /\d/.test(shared) || !a.title || !b.title || titleKey(a.title) === titleKey(b.title);
   if (!a.url || !b.url) return null;
   const site = siteOf(a.url) !== null && siteOf(a.url) === siteOf(b.url);
   if ((site || companyKey(a.company) === companyKey(b.company)) && (hasNumber(a.url, refOf(b)) || hasNumber(b.url, refOf(a)))) return true;
@@ -71,5 +75,12 @@ export function sameByLink(a, b) {
 
 /** A link as the app stores it: without where it was found and, for sites it knows, without who it was sent to. */
 export const cleanLink = (link) => { const id = linkedinJobId(link); return id ? `https://www.linkedin.com/jobs/view/${id}` : tidyAddress(link) ?? withoutTracking(link).href; };
-/** The link to a job for others, such as an AI. The ones in emails can hold your address or a key to your account, so only tidy ones are passed on. */
-export const shareable = (j) => (j.via === 'email' ? tidyAddress(j.url) : j.url || null);
+const KEY_NAMES = /[?&#](?:[\w-]*[_-])?(?:\w*token|otp\w*|auth\w*|jwt|sig(?:nature)?|session\w*|sid|secret|password|pwd|e?mail\w*|uid|user\w*|candidate\w*|applicant\w*|recipient\w*|subscriber\w*|invit\w*|magic\w*|hash)=/i;
+/** Whether a link may say who it was made for: it has an email address, a key, or a long code that means nothing to others. */
+function isPersonal(link) {
+  let text = link;
+  try { text = decodeURIComponent(link); } catch { /* Then as it is. */ }
+  return /[^\s/?#&=]@/.test(text) || KEY_NAMES.test(link) || (text.match(/\w{32,}/g) ?? []).some((w) => /\d/.test(w) && /[a-z]/.test(w) && /[A-Z]/.test(w));
+}
+/** The link to a job for others, such as an AI, or null when it may say who you are. Links in emails nearly always do, so only tidy ones count. */
+export const shareable = (j) => (j.via === 'email' ? tidyAddress(j.url) : !j.url || (j.via === 'own' && isPersonal(j.url)) ? null : j.url);

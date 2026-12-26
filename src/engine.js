@@ -47,8 +47,8 @@ const KEPT = { applied: 2, saved: 1 };
  * Otherwise the last decision counts, and bringing a job back is one too.
  */
 const decisionOn = (rows) => rows.filter((r) => r.state || r.state_at).sort((a, b) => (KEPT[b.state] ?? 0) - (KEPT[a.state] ?? 0) || (b.state_at ?? 0) - (a.state_at ?? 0))[0] ?? { state: '', state_at: null };
-/** Whether a new ad with the same title can be the job someone added by hand. After a month, or once that application is over, it's another opening. */
-const stillStands = (j, now) => j.via !== 'own' || (j.stage !== 'closed' && j.first_seen > now - 30 * DAY);
+/** Whether something with the same title that turns up now can be this job. A month later, or once the application is over, it's another opening. */
+export const stillStands = (j, now) => (j.via === 'own' ? j.stage !== 'closed' && j.first_seen > now - 30 * DAY : j.open === 1 || (j.state_at ?? 0) > now - 30 * DAY);
 const latest = (rows, key) => rows.reduce((max, r) => (r[key] > (max ?? 0) ? r[key] : max), null);
 
 /** An ad posted again under a new number keeps what was decided about it before. */
@@ -72,12 +72,14 @@ function joinAlerts(fresh, startedAt) {
   let counted = 0;
   const announced = new Set();
   const companies = new Set(fresh.map((j) => companyKey(j.company)));
-  const isFresh = (j) => fresh.some((f) => f.id === j.id);
+  const freshIds = new Set(fresh.map((j) => j.id));
+  const isFresh = (j) => freshIds.has(j.id);
   const alerts = companies.size ? all("SELECT * FROM jobs WHERE via IN ('linkedin', 'email', 'own') AND open = 1").filter((a) => a.via === 'own' || companies.has(companyKey(a.company))) : [];
   const postings = alerts.length ? all("SELECT * FROM jobs WHERE via NOT IN ('linkedin', 'email', 'own') AND open = 1") : [];
   for (const a of alerts) {
     const own = a.via === 'own';
-    const linked = own ? postings.filter((j) => sameByLink(a, j)) : [];
+    // One that was here already would have been found when the job was added.
+    const linked = own ? postings.filter((j) => isFresh(j) && sameByLink(a, j)) : [];
     const alike = (j) => companyKey(j.company) === companyKey(a.company) && sameJob(a, j) && (!own || (stillStands(a, startedAt) && isFresh(j) && sameByLink(a, j) === null));
     const fits = linked.length ? linked : postings.filter(alike);
     if (!fits.length || (fits.length > 1 && (a.state || a.opened_at))) continue;
@@ -276,7 +278,7 @@ export async function wideSearch() {
 export function importJobs(jobs, { everything = false, now = Date.now() } = {}) {
   const profile = getProfile();
   const byCompany = new Map();
-  const others = all(`SELECT id, company_id, company, title, location, url, linkedin, via, stage, first_seen FROM jobs WHERE via NOT IN ('linkedin', 'email') AND open = 1`);
+  const others = all(`SELECT id, company_id, company, title, location, url, linkedin, via, stage, open, state_at, first_seen FROM jobs WHERE via NOT IN ('linkedin', 'email') AND open = 1`);
   const added = others.filter((r) => r.via === 'own');
   for (const r of others.filter((r) => stillStands(r, now))) {
     const k = companyKey(r.company);
@@ -287,8 +289,9 @@ export function importJobs(jobs, { everything = false, now = Date.now() } = {}) 
   const out = { found: jobs.length, added: 0, matched: 0, known: 0, skipped: 0, companies: [] };
   for (const j of jobs) {
     const site = j.site ?? 'linkedin';
-    const same = byCompany.get(companyKey(j.company))?.filter((r) => sameJob(r, { ...j, location: j.location ?? '' })) ?? [];
-    if (added.some((r) => sameByLink(r, { linkedin: j.url }))) { out.matched++; continue; }
+    const emailed = { id: `${site}:${j.id}`, company_id: site, company: j.company, title: j.title, url: j.url, via: site === 'linkedin' ? site : 'email' };
+    const same = byCompany.get(companyKey(j.company))?.filter((r) => sameJob(r, { ...j, location: j.location ?? '' }) && sameByLink(r, emailed) !== false) ?? [];
+    if (added.some((r) => sameByLink(r, emailed))) { out.matched++; continue; }
     // With several of the same title in one place there's no telling which one the email means, but all are listed.
     if (same.length) { if (same.length === 1 && site === 'linkedin') run('UPDATE jobs SET linkedin = COALESCE(linkedin, ?) WHERE id = ?', j.url, same[0].id); out.matched++; continue; }
     const id = `${site}:${j.id}`;
@@ -330,7 +333,7 @@ export function rankedJobs(profile = getProfile()) {
   const have = skillSet(profile.skills);
   const now = Date.now();
   return all(`SELECT ${COLUMNS} FROM jobs WHERE open = 1 OR state IN ('saved', 'applied')`).map(parse)
-    .filter((j) => j.state === 'saved' || j.state === 'applied' || (j.via === 'own' ? j.state === 'hidden' : !isBlocked(j.company, profile) && (j.via === 'linkedin' || (j.via === 'email' ? fromEmailSuits : suits)(j, profile))))
+    .filter((j) => j.state === 'saved' || j.state === 'applied' || (!isBlocked(j.company, profile) && (['linkedin', 'own'].includes(j.via) || (j.via === 'email' ? fromEmailSuits : suits)(j, profile))))
     .map((j) => ({ ...j, score: scoreJob(j, profile, have, now) }))
     .sort((a, b) => b.score - a.score || (b.posted ?? 0) - (a.posted ?? 0));
 }

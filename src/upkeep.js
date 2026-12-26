@@ -33,7 +33,7 @@ function clearOut(now) {
   run("DELETE FROM jobs WHERE open = 0 AND state = '' AND notes IS NULL AND last_seen < ?", now - 90 * DAY);
   // One you hid is remembered, so that it stays hidden when it's posted again. Its text isn't needed for that.
   run("UPDATE jobs SET description = '', reqs = '[]' WHERE open = 0 AND state = 'hidden' AND description <> '' AND last_seen < ?", now - 90 * DAY);
-  run("DELETE FROM jobs WHERE via = 'own' AND state = '' AND notes IS NULL AND state_at < ?", now - 30 * DAY);
+  run("DELETE FROM jobs WHERE via = 'own' AND state = '' AND notes IS NULL AND state_at < ?", now - 90 * DAY);
 }
 
 /** Does the day's upkeep, the first time it's called on a day. */

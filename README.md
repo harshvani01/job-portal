@@ -23,7 +23,7 @@ After that, leave it running. It checks every day at 8:00, puts up to 10 jobs in
 
 ## Run it in a container
 
-Every change to `main` is tested and published as a container image for Intel and ARM computers.
+Every change to `main` is tested and published as a container image for Intel and ARM computers. Once a month it's built again, to take in security fixes.
 
 ```
 docker run -d --name job-fetcher -p 127.0.0.1:4321:4321 -v job-fetcher:/data -e TZ=Asia/Kolkata ghcr.io/harshvani01/job-portal:latest

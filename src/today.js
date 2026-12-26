@@ -71,7 +71,7 @@ export function updateToday(now = Date.now()) {
   const sameDay = !!old && old.at >= dayStart(now);
   const ids = sameDay ? [...old.ids] : [];
   const most = sameDay ? SIZE + MORE_LATER : SIZE;
-  const fresh = jobs.filter((j) => j.score >= GOOD && j.state === '' && ![j, ...j.repeats].some((r) => r.offered_at || r.opened_at || ids.includes(r.id)) && (j.posted ?? j.first_seen) > now - TOO_OLD);
+  const fresh = jobs.filter((j) => j.score >= GOOD && j.state === '' && j.via !== 'own' && ![j, ...j.repeats].some((r) => r.offered_at || r.opened_at || ids.includes(r.id)) && (j.posted ?? j.first_seen) > now - TOO_OLD);
   const arrived = old ? fresh.filter((j) => j.first_seen >= old.at) : [];
   const queue = sameDay ? arrived : [...arrived, ...fresh.filter((j) => !arrived.includes(j))];
   // One company with many openings shouldn't fill the list, unless there's little else.

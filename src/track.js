@@ -1,7 +1,7 @@
 // What happens after a job is found: your application, its next steps, and jobs you add yourself.
 import { randomBytes } from 'node:crypto';
 import { all, one, run, saveJob } from './db.js';
-import { sameJob } from './engine.js';
+import { sameJob, stillStands } from './engine.js';
 import { isGig } from './fit.js';
 import { getPage } from './http.js';
 import { checkAddress, cleanLink, onLinkedin, sameByLink, webAddress } from './links.js';
@@ -82,8 +82,8 @@ export function decide(ids, change, now = Date.now()) {
   const job = { state: applied ? 'applied' : is, stage: applied ? is : null, state_at: is === was ? old.state_at : now, ...next };
   for (const { id } of rows) run('UPDATE jobs SET state = ?, stage = ?, state_at = ?, applied_on = ?, next_step = ?, next_on = ?, notes = ? WHERE id = ?', job.state, job.stage, job.state_at, job.applied_on, job.next_step, job.next_on, job.notes, id);
   changes++;
-  // Notes aren't part of it, because something may have been added to them by then.
-  const undo = Object.fromEntries(['state', 'stage', 'applied_on', 'next_step', 'next_on'].filter((x) => old[x] !== job[x]).map((x) => [x, old[x]]));
+  // Notes aren't part of it, because something may have been added to them by then. The plan always goes with a stage, which would bring its own.
+  const undo = Object.fromEntries(['state', 'stage', 'applied_on', 'next_step', 'next_on'].filter((x) => is !== was || old[x] !== job[x]).map((x) => [x, old[x]]));
   return { job, undo };
 }
 export const track = (ids, change, now) => decide(ids, change, now).job;
@@ -157,10 +157,11 @@ async function adText(url) {
   return source?.describe && key ? (await source.describe({ key, url: url.href }, board)).description ?? '' : '';
 }
 
-const listed = () => all("SELECT id, company_id, company, title, location, url, linkedin, via, ad_key, state, stage FROM jobs WHERE open = 1 OR state IN ('saved', 'applied')");
+const stored = () => all('SELECT id, company_id, company, title, location, url, linkedin, via, ad_key, open, state, stage, state_at, first_seen FROM jobs');
+const isListed = (j) => j.open === 1 || ['saved', 'applied'].includes(j.state);
 /** The job a link leads to, when the app has it, as what the form needs. */
 function knownAt(link) {
-  const job = listed().find((j) => sameByLink({ url: link, id: 'own:', company_id: 'own', company: '', via: 'own' }, j));
+  const job = stored().find((j) => sameByLink({ url: link, id: 'own:', company_id: 'own', company: '', via: 'own' }, j));
   return job && { title: job.title, company: job.company, location: job.location, description: one('SELECT description FROM jobs WHERE id = ?', job.id).description, url: link };
 }
 
@@ -200,16 +201,16 @@ export function addOwnJob({ url = '', title, company, location, description, sta
   if (!STAGES[stage]) throw new Error('Unknown stage');
   const link = String(url ?? '').trim() ? cleanLink(webAddress(String(url).trim()).href) : '';
   const mine = { ...job, id: `own:${randomBytes(8).toString('hex')}`, company_id: 'own', url: link, linkedin: onLinkedin(link) ? link : null, via: 'own' };
-  const jobs = listed();
-  // An application that's over doesn't stand in the way of applying again.
-  const alike = jobs.filter((j) => companyKey(j.company) === companyKey(job.company) && sameJob(j, job) && j.stage !== 'closed' && sameByLink(mine, j) !== false);
+  const jobs = stored();
+  // An old application, or one that's over, doesn't stand in the way of applying again.
+  const alike = jobs.filter((j) => isListed(j) && j.stage !== 'closed' && stillStands(j, now) && companyKey(j.company) === companyKey(job.company) && sameJob(j, job) && sameByLink(mine, j) !== false);
   const known = jobs.find((j) => sameByLink(mine, j)) ?? (new Set(alike.map((j) => j.ad_key ?? j.id)).size === 1 ? alike[0] : null);
   const id = known?.id ?? mine.id;
   if (!known) {
     const { reqs, years } = readPosting(job.title, job.description);
     saveJob({ ...mine, companyId: 'own', posted: null, reqs, years, partial: !job.description, now });
   } else if (job.description.length >= 100 && !one('SELECT description FROM jobs WHERE id = ?', id).description) setAdText(id, job.description);
-  const postings = known?.ad_key ? jobs.filter((j) => j.ad_key === known.ad_key) : [known ?? { ...mine, state: '' }];
+  const postings = known?.ad_key ? jobs.filter((j) => j.ad_key === known.ad_key && (isListed(j) || j.id === id)) : [known ?? { ...mine, state: '' }];
   // Adding one that's tracked already only ever moves it forward.
   const { state, stage: at } = mainOf(postings);
   const order = Object.keys(STAGES);

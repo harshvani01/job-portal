@@ -79,6 +79,9 @@ test('undoing a change leaves alone what was written since, and notes from two p
   assert.throws(() => typed('Mine', 'Something else'), /changed somewhere else/);
   const { stage, next_step, next_on, notes } = track([id], undo, NOW);
   assert.deepEqual([stage, next_step, next_on, notes], ['applied', 'Follow up', '2027-01-19', 'Met Asha\n2027-01-10: Call on Monday']);
+  track([id], { next_step: 'Call Ravi', next_on: '2027-01-12' });
+  const planned = track([id], decide([id], { stage: 'interview' }, NOW).undo, NOW);
+  assert.deepEqual([planned.next_step, planned.next_on], ['Call Ravi', '2027-01-12'], 'your own plan comes back, not a new one');
 });
 
 test('a plan or a note for a job you never saved saves it, so that it shows', () => {
@@ -204,7 +207,7 @@ test('a job you add gives way to the real posting once its careers page is read'
   track([id], { state: 'hidden' });
   assert.ok(rankedJobs().some((j) => j.id === id), 'under Hidden, so it can be brought back');
   track([id], { state: '' });
-  assert.ok(!rankedJobs().some((j) => j.id === id));
+  assert.ok(rankedJobs().some((j) => j.id === id), 'and once it is brought back, or no longer saved');
   assert.throws(() => addOwnJob({ title: 'Platform Lead', company: ' ' }), /Fill in/);
 });
 
@@ -223,8 +226,20 @@ test('a job you add never swallows another opening', async () => {
   assert.equal(addOwnJob({ ...mine, location: 'Pune' }).known, false);
 
   db.run('DELETE FROM jobs');
+  acmeLists([1]);
+  await checkAll();
+  track(['greenhouse:acme:1'], { state: 'applied' }, Date.now() - 200 * DAY);
+  db.run('UPDATE jobs SET open = 0');
+  assert.equal(addOwnJob({ ...mine, stage: 'applied' }).known, false, 'you never heard back, and apply again half a year later');
+
+  db.run('DELETE FROM jobs');
   applied();
   assert.equal(importJobs([alert]).matched, 1, 'while it is recent, an alert is about the same job');
+  const other = 'https://www.linkedin.com/jobs/view/4100000001';
+  db.run('UPDATE jobs SET url = ?, linkedin = ?', other, other);
+  assert.equal(importJobs([alert]).added, 1, 'unless their links say otherwise');
+  db.run("DELETE FROM jobs WHERE via = 'linkedin'");
+  db.run("UPDATE jobs SET url = '', linkedin = NULL");
   db.run('UPDATE jobs SET first_seen = ?', Date.now() - 40 * DAY);
   assert.deepEqual(await after([1]), [['careers', null], ['own', 'applied']], 'added long ago');
 
@@ -236,6 +251,14 @@ test('a job you add never swallows another opening', async () => {
 
   db.run("UPDATE jobs SET open = 0 WHERE stage = 'applied'");
   assert.equal(addOwnJob({ ...mine, url: 'https://www.example.com/2/?utm_source=mail', stage: 'applied' }).known, true, 'also once its posting has closed');
+  db.run('UPDATE jobs SET open = 0');
+  assert.equal(addOwnJob({ ...mine, url: 'https://example.com/1' }).known, true, 'even when you had never looked at it');
+});
+
+test('several jobs on one careers page stay apart', () => {
+  const add = (title, url) => addOwnJob({ title, company: 'Tiny Co', url }).known;
+  assert.deepEqual([add('Backend Engineer', 'https://tiny.co/careers'), add('Platform Engineer', 'https://tiny.co/careers'), add('Backend Engineer', 'https://tiny.co/careers#apply')], [false, false, true]);
+  assert.deepEqual([add('Data Engineer', 'https://tiny.co/jobs#data-engineer'), add('Site Reliability Engineer', 'https://tiny.co/jobs#sre')], [false, false]);
 });
 
 test('hiding a copy of a job from an alert does not touch your application', async () => {
@@ -256,12 +279,15 @@ test('links that say who you are are not passed on', async () => {
     { site: 'email', id: '3', title: 'Backend Engineer', company: 'Cisco', location: '', url: 'https://click.mail.cisco.com/ls?email=priya%40example.com&token=abc' },
     { site: 'naukri', id: '231026500715', title: 'Senior Software Engineer', company: 'Flipkart', location: 'Bengaluru', url: 'https://www.naukri.com/job-listings-senior-software-engineer-flipkart-bengaluru-3-to-5-years-231026500715?uid=priya9' },
   ]);
+  addOwnJob({ title: 'Platform Engineer', company: 'Tiny Co', url: 'https://tiny.co/jobs/77?email=priya.sample%40example.com&k=abc123' });
+  addOwnJob({ title: 'Data Engineer', company: 'Zeta', url: 'https://jobs.zeta.example/77?access_token=abc123' });
+  addOwnJob({ title: 'Go Engineer', company: 'Yotta', url: 'https://jobs.yotta.example/3f2b8c1e-9d4a-4b7e-8f3a-1c2d3e4f5a6b/go-engineer?department=user-growth' });
   const { jobs } = jobList();
   const tidy = 'https://www.naukri.com/job-listings-senior-software-engineer-flipkart-bengaluru-3-to-5-years-231026500715';
-  assert.deepEqual(Object.fromEntries(jobs.map((j) => [j.company, j.share])), { Cisco: null, Flipkart: tidy });
+  assert.deepEqual(Object.fromEntries(jobs.map((j) => [j.company, j.share])), { Cisco: null, Flipkart: tidy, 'Tiny Co': null, Zeta: null, Yotta: 'https://jobs.yotta.example/3f2b8c1e-9d4a-4b7e-8f3a-1c2d3e4f5a6b/go-engineer?department=user-growth' });
   const { text } = await forAi(jobs.map((j) => j.id));
   assert.ok(text.includes(`Link: ${tidy}\n`));
-  assert.doesNotMatch(text, /cisco\.com|token|priya/);
+  assert.doesNotMatch(text, /cisco\.com|token|priya|abc123/);
 });
 
 const RESUME = `Priya Sample

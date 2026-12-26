@@ -328,7 +328,8 @@ export async function track(job, change, done, { undo = true } = {}) {
 // One key or click shouldn't undo an application: its date and next step would be gone.
 const save = (j) => (j.state === 'applied' ? toast('You already applied to this job.') : track(j, { state: j.state === 'saved' ? '' : 'saved' }, j.state === 'saved' ? 'No longer saved.' : 'Saved. It\'s under Applications too.'));
 const applied = async (j) => {
-  if (j.state === 'applied') return stageOf(j) === 'applied' ? track(j, { state: '' }, 'No longer marked as applied.') : toast(`This one is at "${STAGES[stageOf(j)]}". You can change that under "Your application".`);
+  if (j.state === 'applied') return stageOf(j) !== 'applied' ? toast(`This one is at "${STAGES[stageOf(j)]}". You can change that under "Your application".`)
+    : toast(`Marked as applied${j.applied_on ? ` ${dayText(j.applied_on)}` : ''}. Take that back?`, ['Take it back', () => track(j, { state: '' }, 'No longer marked as applied.')]);
   const back = await track(j, { state: 'applied' }, null);
   toast(`Marked as applied. You'll be reminded to follow up ${dayText(j.next_on)}.`, ['Undo', back]);
 };
@@ -348,8 +349,10 @@ async function hideCompany(company) {
 async function copyLinks(list) {
   const links = list.map((j) => j.share).filter(Boolean);
   const personal = list.filter((j) => j.url && !j.share).length;
+  const left = personal ? `${plural(personal, 'link')} left out, because ${personal === 1 ? 'it' : 'they'} can say who you are.` : '';
+  if (!links.length) return toast(left || 'These jobs have no links.');
   await copyText(links.join('\n'));
-  toast(`Copied ${plural(links.length, 'link')}.${personal ? ` ${plural(personal, 'link')} from alert emails left out, because they can say who you are.` : ''}`);
+  toast(`Copied ${plural(links.length, 'link')}. ${left}`.trim());
 }
 /** Copies the jobs in the list with their ads and your profile. Many careers pages can't be opened by an AI, so links alone aren't enough. */
 async function copyForAi(list) {
