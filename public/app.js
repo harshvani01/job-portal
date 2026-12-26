@@ -324,13 +324,17 @@ export async function track(job, change, done, { undo = true } = {}) {
   if (done) toast(done, undo ? ['Undo', back] : null);
   return back;
 }
-const save = (j) => track(j, { state: j.state === 'saved' ? '' : 'saved' }, j.state === 'saved' ? 'No longer saved.' : 'Saved. It\'s under Applications too.');
+// One key or click shouldn't undo an application: its date and next step would be gone.
+const save = (j) => (j.state === 'applied' ? toast('You already applied to this job.') : track(j, { state: j.state === 'saved' ? '' : 'saved' }, j.state === 'saved' ? 'No longer saved.' : 'Saved. It\'s under Applications too.'));
 const applied = async (j) => {
-  if (j.state === 'applied') return track(j, { state: '' }, 'No longer marked as applied.');
+  if (j.state === 'applied') return stageOf(j) === 'applied' ? track(j, { state: '' }, 'No longer marked as applied.') : toast(`This one is at "${STAGES[stageOf(j)]}". You can change that under "Your application".`);
   const back = await track(j, { state: 'applied' }, null);
   toast(`Marked as applied. You'll be reminded to follow up ${dayText(j.next_on)}.`, ['Undo', back]);
 };
-const hide = (j) => track(j, { state: j.state === 'hidden' ? '' : 'hidden' }, j.state === 'hidden' ? 'Back in your list.' : 'Hidden.');
+const hide = (j) => {
+  const run = () => track(j, { state: j.state === 'hidden' ? '' : 'hidden' }, j.state === 'hidden' ? 'Back in your list.' : 'Hidden.');
+  return j.state === 'applied' ? toast('You applied to this job. Hide it anyway?', ['Hide it', run]) : run();
+};
 async function hideCompany(company) {
   const { blocked } = S.profile;
   S = await api('PUT', 'profile', { ...S.profile, blocked: [...blocked, company] });
@@ -363,7 +367,7 @@ function row(j) {
       h('h3', {}, jobLink(j, j.title), j.isNew && h('span', { class: 'badge' }, 'New')),
       h('p', {}, h('strong', {}, j.company), ` · ${j.location || 'Location not given'}`),
       h('p', { class: 'soft' }, facts(j).join(' · '), h('span', { class: 'mark' }, ' · opened'), stageOf(j) && ` · ${j.state === 'saved' ? 'saved' : STAGES[stageOf(j)].toLowerCase()}`, !j.open && ' · posting closed')),
-    h('div', { class: 'quick' }, quick('save', j.state === 'saved' ? 'Remove from saved' : 'Save', j.state === 'saved', save), quick('hide', j.state === 'hidden' ? 'Bring back' : 'Hide', null, hide)));
+    h('div', { class: 'quick' }, j.state !== 'applied' && quick('save', j.state === 'saved' ? 'Remove from saved' : 'Save', j.state === 'saved', save), quick('hide', j.state === 'hidden' ? 'Bring back' : 'Hide', null, hide)));
 }
 
 let turn = 0;
@@ -414,7 +418,7 @@ let tracker = null;
 let paste = null;
 let buttons = null;
 const actions = (j) => [jobLink(j, 'Open job post', { class: 'primary' }),
-  h('button', { 'aria-pressed': String(j.state === 'saved'), onclick: act(() => save(j)) }, j.state === 'saved' ? 'Saved' : 'Save'),
+  j.state !== 'applied' && h('button', { 'aria-pressed': String(j.state === 'saved'), onclick: act(() => save(j)) }, j.state === 'saved' ? 'Saved' : 'Save'),
   h('button', { 'aria-pressed': String(j.state === 'applied'), onclick: act(() => applied(j)) }, 'Applied'),
   h('button', { onclick: act(() => hide(j)) }, j.state === 'hidden' ? 'Bring back' : 'Hide'),
   h('button', { class: 'quiet', onclick: act(() => hideCompany(j.company)) }, `Hide ${j.company}`)];

@@ -193,6 +193,7 @@ export function addOwnJob({ url = '', title, company, location, description, sta
   const line = (v, max) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
   const job = { title: line(title, 200), company: line(company, 120), location: tidyPlace(line(location, 160)), description: String(description ?? '').trim().slice(0, 60_000) };
   if (!job.title || !job.company) throw new Error('Fill in the title and the company');
+  if (!STAGES[stage]) throw new Error('Unknown stage');
   const link = String(url ?? '').trim() ? webAddress(String(url).trim()) : null;
   const jobs = listed();
   const same = jobs.filter((j) => companyKey(j.company) === companyKey(job.company) && sameJob(j, job));
