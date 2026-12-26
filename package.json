@@ -13,8 +13,8 @@
     "test": "node --test \"test/*.test.js\""
   },
   "dependencies": {
-    "imapflow": "^2.15.0",
-    "postal-mime": "^4.2.1",
+    "imapflow": "^2.15.1",
+    "postal-mime": "^4.3.0",
     "unpdf": "^3.1.0"
   }
 }
