@@ -255,10 +255,34 @@ test('a job you add never swallows another opening', async () => {
   assert.equal(addOwnJob({ ...mine, url: 'https://example.com/1' }).known, true, 'even when you had never looked at it');
 });
 
+test('an application survives when two entries turn out to be the same posting', async () => {
+  const mine = { title: 'Senior Software Engineer', company: 'Acme', location: 'Bengaluru' };
+  const alert = (site, id) => ({ site, id, ...mine, url: site === 'naukri' ? `https://www.naukri.com/job-listings-senior-software-engineer-acme-bengaluru-${id}` : `https://www.linkedin.com/jobs/view/${id}` });
+  const applied = { stage: 'applied', applied_on: '2026-12-01', next_step: 'Call Ravi', next_on: '2027-01-12', notes: 'Met Asha' };
+  const cases = {
+    'added by hand, then in an alert under another number': () => { const { id } = addOwnJob({ ...mine, url: 'https://www.linkedin.com/jobs/view/4100000001' }); track([id], applied); importJobs([alert('linkedin', '4100000002')]); },
+    'in two alerts, applied to the first': () => { importJobs([alert('linkedin', '4100000001'), alert('naukri', '231026500715')]); track(['linkedin:4100000001'], applied); },
+    'in two alerts, applied to the second': () => { importJobs([alert('linkedin', '4100000001'), alert('naukri', '231026500715')]); track(['naukri:231026500715'], applied); },
+  };
+  for (const [name, prepare] of Object.entries(cases)) {
+    for (const t of ['jobs', 'companies']) db.run(`DELETE FROM ${t}`);
+    prepare();
+    assert.equal(db.one('SELECT count(*) AS n FROM jobs').n, 2, name);
+    await addMany('https://boards.greenhouse.io/acme');
+    acmeLists([1]);
+    await checkAll();
+    const [job, ...others] = db.all('SELECT * FROM jobs');
+    assert.deepEqual([others.length, job.id, job.stage, job.applied_on, job.next_step, job.next_on, job.notes, job.formerly.split('\n').length], [0, 'greenhouse:acme:1', ...Object.values(applied), 2], name);
+  }
+});
+
 test('several jobs on one careers page stay apart', () => {
   const add = (title, url) => addOwnJob({ title, company: 'Tiny Co', url }).known;
   assert.deepEqual([add('Backend Engineer', 'https://tiny.co/careers'), add('Platform Engineer', 'https://tiny.co/careers'), add('Backend Engineer', 'https://tiny.co/careers#apply')], [false, false, true]);
   assert.deepEqual([add('Data Engineer', 'https://tiny.co/jobs#data-engineer'), add('Site Reliability Engineer', 'https://tiny.co/jobs#sre')], [false, false]);
+  const page = 'https://tiny.notion.site/Careers-1f3c2b7e9d4a4b7e8f3a1c2d3e4f5a6b';
+  assert.deepEqual([add('Frontend Engineer', page), add('Mobile Engineer', page), add('Frontend Engineer', `${page}?utm_id=20261225`)], [false, false, true]);
+  assert.deepEqual([add('QA Engineer', 'https://tiny.co/jobs/7712345'), add('Quality Engineer', 'https://tiny.co/jobs/7712345')], [false, true], 'one with a number is one job, whatever you call it');
 });
 
 test('hiding a copy of a job from an alert does not touch your application', async () => {
@@ -281,10 +305,11 @@ test('links that say who you are are not passed on', async () => {
   ]);
   addOwnJob({ title: 'Platform Engineer', company: 'Tiny Co', url: 'https://tiny.co/jobs/77?email=priya.sample%40example.com&k=abc123' });
   addOwnJob({ title: 'Data Engineer', company: 'Zeta', url: 'https://jobs.zeta.example/77?access_token=abc123' });
+  addOwnJob({ title: 'ML Engineer', company: 'Nested', url: 'https://click.nested.example/?u=https%3A%2F%2Fcareers.nested.example%2Fjobs%2F77%3Femail%3Dpriya.sample%2540example.com%26token%3Dabc123' });
   addOwnJob({ title: 'Go Engineer', company: 'Yotta', url: 'https://jobs.yotta.example/3f2b8c1e-9d4a-4b7e-8f3a-1c2d3e4f5a6b/go-engineer?department=user-growth' });
   const { jobs } = jobList();
   const tidy = 'https://www.naukri.com/job-listings-senior-software-engineer-flipkart-bengaluru-3-to-5-years-231026500715';
-  assert.deepEqual(Object.fromEntries(jobs.map((j) => [j.company, j.share])), { Cisco: null, Flipkart: tidy, 'Tiny Co': null, Zeta: null, Yotta: 'https://jobs.yotta.example/3f2b8c1e-9d4a-4b7e-8f3a-1c2d3e4f5a6b/go-engineer?department=user-growth' });
+  assert.deepEqual(Object.fromEntries(jobs.map((j) => [j.company, j.share])), { Cisco: null, Flipkart: tidy, 'Tiny Co': null, Zeta: null, Nested: null, Yotta: 'https://jobs.yotta.example/3f2b8c1e-9d4a-4b7e-8f3a-1c2d3e4f5a6b/go-engineer?department=user-growth' });
   const { text } = await forAi(jobs.map((j) => j.id));
   assert.ok(text.includes(`Link: ${tidy}\n`));
   assert.doesNotMatch(text, /cisco\.com|token|priya|abc123/);

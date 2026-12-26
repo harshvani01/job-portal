@@ -53,7 +53,9 @@ function plainLink(link) {
   const place = /^#(?:apply|content|details?|description|main|overview|top)?$/i.test(url.hash) ? '' : url.hash;
   return `${hostOf(url).replace(/^www\./, '')}${url.pathname.replace(/\/+$/, '')}${url.search}${place}`;
 }
-const linksOf = (j) => [j.url, j.linkedin].filter(Boolean).map(plainLink).filter(Boolean);
+const linksOf = (j) => [j.url, j.linkedin].filter(Boolean);
+/** Whether a link leads to one job, and not to a page with several: the app knows the site, or it has a number like the ones jobs have. */
+const isOneJob = (link) => !!(linkedinJobId(link) ?? tidyAddress(link)) || /(?<![\p{L}\d])\d{5,}(?![\p{L}\d])/u.test(plainLink(link));
 export const onLinkedin = (link) => URL.canParse(link) && NOT_VISITED[0][1].test(hostOf(new URL(link)));
 const siteOf = (link) => (URL.canParse(link) ? hostOf(new URL(link)).replace(/^www\./, '') : null);
 
@@ -63,10 +65,10 @@ const hasNumber = (link, ref) => !!ref && ref.length > 4 && /\d/.test(ref) && ne
 
 /** Whether two jobs are the same ad, going by their links: true, false, or null when the links don't tell. */
 export function sameByLink(a, b) {
-  const theirs = linksOf(b);
-  const shared = linksOf(a).find((l) => theirs.includes(l));
-  // A small company can have all its jobs on one page. Without a number in the link, the titles have to agree too.
-  if (shared) return /\d/.test(shared) || !a.title || !b.title || titleKey(a.title) === titleKey(b.title);
+  const theirs = linksOf(b).map(plainLink);
+  const shared = linksOf(a).find((l) => plainLink(l) && theirs.includes(plainLink(l)));
+  // A small company can have all its jobs on one page, and then the titles have to agree too.
+  if (shared) return isOneJob(shared) || !a.title || !b.title || titleKey(a.title) === titleKey(b.title);
   if (!a.url || !b.url) return null;
   const site = siteOf(a.url) !== null && siteOf(a.url) === siteOf(b.url);
   if ((site || companyKey(a.company) === companyKey(b.company)) && (hasNumber(a.url, refOf(b)) || hasNumber(b.url, refOf(a)))) return true;
@@ -78,9 +80,10 @@ export const cleanLink = (link) => { const id = linkedinJobId(link); return id ?
 const KEY_NAMES = /[?&#](?:[\w-]*[_-])?(?:\w*token|otp\w*|auth\w*|jwt|sig(?:nature)?|session\w*|sid|secret|password|pwd|e?mail\w*|uid|user\w*|candidate\w*|applicant\w*|recipient\w*|subscriber\w*|invit\w*|magic\w*|hash)=/i;
 /** Whether a link may say who it was made for: it has an email address, a key, or a long code that means nothing to others. */
 function isPersonal(link) {
+  // A link that counts clicks has the real one inside it, encoded once more.
   let text = link;
-  try { text = decodeURIComponent(link); } catch { /* Then as it is. */ }
-  return /[^\s/?#&=]@/.test(text) || KEY_NAMES.test(link) || (text.match(/\w{32,}/g) ?? []).some((w) => /\d/.test(w) && /[a-z]/.test(w) && /[A-Z]/.test(w));
+  try { for (let i = 0; i < 4; i++) text = decodeURIComponent(text); } catch { /* As far as it goes. */ }
+  return /[^\s/?#&=]@/.test(text) || KEY_NAMES.test(text) || (text.match(/\w{32,}/g) ?? []).some((w) => /\d/.test(w) && /[a-z]/.test(w) && /[A-Z]/.test(w));
 }
 /** The link to a job for others, such as an AI, or null when it may say who you are. Links in emails nearly always do, so only tidy ones count. */
 export const shareable = (j) => (j.via === 'email' ? tidyAddress(j.url) : !j.url || (j.via === 'own' && isPersonal(j.url)) ? null : j.url);

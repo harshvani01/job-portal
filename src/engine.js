@@ -87,7 +87,8 @@ function joinAlerts(fresh, startedAt) {
     if (fits.some(isFresh)) { if (a.first_seen >= startedAt) counted++; else if (fits.length === 1) announced.add(fits[0].id); }
     const today = getSetting('today');
     if (fits.length === 1) {
-      const [j] = fits;
+      // Another entry may have been joined to it a moment ago, so it's read again. Otherwise that one's application would be lost.
+      const j = one('SELECT * FROM jobs WHERE id = ?', fits[0].id);
       const last = decisionOn([a, j]);
       run('UPDATE jobs SET state = ?, state_at = ?, stage = ?, applied_on = ?, next_step = ?, next_on = ?, notes = ?, formerly = ?, opened_at = ?, offered_at = ?, linkedin = COALESCE(linkedin, ?), first_seen = min(first_seen, ?) WHERE id = ?',
         last.state, last.state_at, last.stage ?? null, last.applied_on ?? null, last.next_step ?? null, last.next_on ?? null, [j.notes, a.notes].filter(Boolean).join('\n') || null, [j.formerly, a.id, a.formerly].filter(Boolean).join('\n'), latest([a, j], 'opened_at'), latest([a, j], 'offered_at'), a.linkedin, a.first_seen, j.id);
