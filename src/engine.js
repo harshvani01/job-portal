@@ -39,7 +39,7 @@ function explainError(e) {
 }
 
 /** Whether two openings at one company can be the same job. */
-const sameJob = (a, b) => titleKey(a.title) === titleKey(b.title) && canBeSamePlace(a.location, b.location);
+export const sameJob = (a, b) => titleKey(a.title) === titleKey(b.title) && canBeSamePlace(a.location, b.location);
 /** Of several rows about one job, what was decided last. Bringing a job back counts as a decision too. */
 const lastDecision = (rows) => rows.filter((r) => r.state || r.state_at).sort((a, b) => (b.state_at ?? 0) - (a.state_at ?? 0))[0] ?? { state: '', state_at: null };
 const latest = (rows, key) => rows.reduce((max, r) => (r[key] > (max ?? 0) ? r[key] : max), null);
@@ -56,16 +56,16 @@ function rememberAd(id) {
 }
 
 /**
- * Alert emails often announce a job before its careers page is read. The posting then replaces the alert and takes over
- * what was decided about it. When several postings could be the one, they are all listed, so an alert that nobody has
- * touched is dropped and any other is kept beside them. Returns how many jobs would otherwise be counted as new twice.
+ * A job can be known before its careers page is read, from an alert email or because someone added it. The posting then
+ * replaces it and takes over what was decided about it. When several postings could be the one, they are all listed, so
+ * one that nobody has touched is dropped and any other is kept beside them. Returns how many jobs would otherwise be counted as new twice.
  */
 function joinAlerts(fresh, startedAt) {
   let counted = 0;
   const announced = new Set();
   const companies = new Set(fresh.map((j) => companyKey(j.company)));
-  const alerts = companies.size ? all("SELECT * FROM jobs WHERE via IN ('linkedin', 'email') AND open = 1").filter((a) => companies.has(companyKey(a.company))) : [];
-  const postings = alerts.length ? all("SELECT * FROM jobs WHERE via NOT IN ('linkedin', 'email') AND open = 1") : [];
+  const alerts = companies.size ? all("SELECT * FROM jobs WHERE via IN ('linkedin', 'email', 'own') AND open = 1").filter((a) => companies.has(companyKey(a.company))) : [];
+  const postings = alerts.length ? all("SELECT * FROM jobs WHERE via NOT IN ('linkedin', 'email', 'own') AND open = 1") : [];
   for (const a of alerts) {
     const fits = postings.filter((j) => companyKey(j.company) === companyKey(a.company) && sameJob(a, j));
     if (!fits.length || (fits.length > 1 && (a.state || a.opened_at))) continue;
@@ -74,8 +74,9 @@ function joinAlerts(fresh, startedAt) {
     const today = getSetting('today');
     if (fits.length === 1) {
       const [j] = fits;
-      const { state, state_at } = lastDecision([a, j]);
-      run('UPDATE jobs SET state = ?, state_at = ?, opened_at = ?, offered_at = ?, linkedin = COALESCE(linkedin, ?), first_seen = min(first_seen, ?) WHERE id = ?', state, state_at, latest([a, j], 'opened_at'), latest([a, j], 'offered_at'), a.linkedin, a.first_seen, j.id);
+      const last = lastDecision([a, j]);
+      run('UPDATE jobs SET state = ?, state_at = ?, stage = ?, applied_on = ?, next_step = ?, next_on = ?, notes = ?, opened_at = ?, offered_at = ?, linkedin = COALESCE(linkedin, ?), first_seen = min(first_seen, ?) WHERE id = ?',
+        last.state, last.state_at, last.stage ?? null, last.applied_on ?? null, last.next_step ?? null, last.next_on ?? null, [j.notes, a.notes].filter(Boolean).join('\n') || null, latest([a, j], 'opened_at'), latest([a, j], 'offered_at'), a.linkedin, a.first_seen, j.id);
       if (today?.ids.includes(a.id)) setSetting('today', { ...today, ids: today.ids.map((x) => (x === a.id ? j.id : x)) });
     }
     run('DELETE FROM jobs WHERE id = ?', a.id);
@@ -88,9 +89,13 @@ async function checkOne(company, profile, { startedAt, signal, quiet = false }) 
   const source = SOURCES[company.ats];
   const id = idOf(company);
   const result = { id, name: company.name, status: 'ok', note: null, total: 0, relevant: 0, fresh: 0 };
+  let usual = null;
   try {
     const listed = await source.list(company, searchFor(profile));
     result.total = listed.total;
+    // What a site usually lists comes down slowly, so a warning about a sudden drop lasts for weeks unless the jobs return.
+    usual = Math.max(listed.total, Math.round((one('SELECT usual FROM companies WHERE id = ?', id)?.usual ?? 0) * 0.97));
+    const fewer = usual >= 20 && listed.total < usual / 5;
     const wanted = listed.jobs.filter((j) => suits(j, profile));
     const from = Date.now();
     let failed = 0;
@@ -120,16 +125,15 @@ async function checkOne(company, profile, { startedAt, signal, quiet = false }) 
       if (!known) { result.fresh++; added.push({ id: jobId, company: name }); }
     }
     result.note = [listed.short, unread && `${unread} ${unread === 1 ? 'description' : 'descriptions'} left for the next check`].filter(Boolean).join('. ') || null;
-    if (!signal?.aborted) {
-      if (listed.complete) run('UPDATE jobs SET open = 0 WHERE company_id = ? AND last_seen < ?', id, startedAt);
-      else run('UPDATE jobs SET open = 0 WHERE company_id = ? AND last_seen < ?', id, startedAt - 10 * DAY);
-    }
+    // Jobs that are no longer listed have closed. When the list is cut short, or shrank so much that the site itself may have changed, they get ten days.
+    if (!signal?.aborted) run('UPDATE jobs SET open = 0 WHERE company_id = ? AND last_seen < ?', id, listed.complete && !fewer ? startedAt : startedAt - 10 * DAY);
     result.fresh -= joinAlerts(added, startedAt);
-    if (!result.total && (listed.complete || listed.dead)) { result.status = 'empty'; result.note = 'This careers page lists no jobs. The link may be out of date.'; }
+    if (fewer) { result.status = 'fewer'; result.note = `Lists ${result.total || 'no'} ${result.total === 1 ? 'job' : 'jobs'}, but about ${usual} before. Its site may have changed, so open it yourself for now`; }
+    else if (!result.total && (listed.complete || listed.dead)) { result.status = 'empty'; result.note = 'This careers page lists no jobs. The link may be out of date.'; }
   } catch (e) {
     [result.status, result.note] = explainError(e);
   }
-  if (!quiet && !signal?.aborted) run('UPDATE companies SET status = ?, note = ?, total = ?, checked_at = ? WHERE id = ?', result.status, result.note, result.total, startedAt, id);
+  if (!quiet && !signal?.aborted) run('UPDATE companies SET status = ?, note = ?, total = ?, usual = COALESCE(?, usual), checked_at = ? WHERE id = ?', result.status, result.note, result.total, usual, startedAt, id);
   return result;
 }
 
@@ -208,7 +212,7 @@ async function visit(c, profile, startedAt) {
     const company = upgrade(c.id, { name: c.name, ...found });
     if (listed) return null;
     const r = await check(company);
-    if (signal.aborted || ['ok', 'blocked'].includes(r.status)) return r;
+    if (signal.aborted || ['ok', 'blocked', 'fewer'].includes(r.status)) return r;
     // The page found lists nothing or is gone, so the company goes back to being followed by name.
     upgrade(r.id, { name: c.name, ats: BY_NAME, board: c.board });
     // A site that failed for a moment is looked at again in the next check.
@@ -290,7 +294,7 @@ export function importJobs(jobs, { everything = false, now = Date.now() } = {}) 
 const fromEmailSuits = (job, profile) => (job.location ? suits(job, profile) : titleFit(job.title, profile.titles, { years: profile.years }) >= RELEVANT && !avoided(job.title, profile.avoid));
 
 const parse = (r) => ({ ...r, reqs: JSON.parse(r.reqs) });
-const COLUMNS = 'id, company_id, company, title, location, url, posted, reqs, years, via, partial, linkedin, gig, ad_key, first_seen, last_seen, open, state, state_at, opened_at, offered_at';
+const COLUMNS = 'id, company_id, company, title, location, url, posted, reqs, years, via, partial, linkedin, gig, ad_key, first_seen, last_seen, open, state, state_at, opened_at, offered_at, stage, applied_on, next_step, next_on, notes';
 
 // Raise this when the rules in skills.js, match.js, fit.js or repeats.js change, so stored postings are read again.
 const RULES = 2;
@@ -311,7 +315,7 @@ export function rankedJobs(profile = getProfile()) {
   const have = skillSet(profile.skills);
   const now = Date.now();
   return all(`SELECT ${COLUMNS} FROM jobs WHERE open = 1 OR state IN ('saved', 'applied')`).map(parse)
-    .filter((j) => j.state === 'saved' || j.state === 'applied' || (!isBlocked(j.company, profile) && (j.via === 'linkedin' || (j.via === 'email' ? fromEmailSuits : suits)(j, profile))))
+    .filter((j) => j.state === 'saved' || j.state === 'applied' || (j.via !== 'own' && !isBlocked(j.company, profile) && (j.via === 'linkedin' || (j.via === 'email' ? fromEmailSuits : suits)(j, profile))))
     .map((j) => ({ ...j, score: scoreJob(j, profile, have, now) }))
     .sort((a, b) => b.score - a.score || (b.posted ?? 0) - (a.posted ?? 0));
 }

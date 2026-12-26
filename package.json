@@ -1,9 +1,9 @@
 {
   "name": "job-fetcher",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "Finds and ranks job openings against your resume, on your own computer.",
+  "description": "Finds and ranks job openings against your resume, and keeps track of your applications, on your own computer.",
   "engines": {
     "node": ">=22.13"
   },

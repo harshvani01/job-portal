@@ -6,6 +6,7 @@ import { ON_WINDOWS, protect, unprotect } from './windows.js';
 // The AI key, mail password, resume text, resumes made for jobs and form answers live here, away from the
 // database. On Windows the file is encrypted for the signed-in user. Elsewhere only its owner can read it.
 const FILE = path.join(DATA_DIR, 'private.json');
+export const PRIVATE_FILE = FILE;
 export const ENCRYPTED = ON_WINDOWS;
 
 async function read() {

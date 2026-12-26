@@ -1,6 +1,6 @@
 # Job fetcher
 
-Finds job openings that suit your resume, ranks them, and picks a short list for you every day. It runs on your own computer. An AI key and your mailbox are optional extras.
+Finds job openings that suit your resume, picks a short list for you every day, and keeps track of your applications. It runs on your own computer. An AI key and your mailbox are optional extras.
 
 ## Start
 
@@ -29,7 +29,7 @@ Every change to `main` is tested and published as a container image for Intel an
 docker run -d --name job-fetcher -p 127.0.0.1:4321:4321 -v job-fetcher:/data -e TZ=Asia/Kolkata ghcr.io/harshvani01/job-portal:latest
 ```
 
-Then open http://localhost:4321. Your data is kept in the `job-fetcher` volume, so it survives updates. It starts empty, separate from the `data` folder that `npm start` uses. Set `TZ` to your own time zone, so the daily check runs at the right time. A container can't show Windows notifications.
+Then open http://localhost:4321. To update, run `docker pull ghcr.io/harshvani01/job-portal:latest` and `docker rm -f job-fetcher`, then the command above again. Your data is kept in the `job-fetcher` volume, so it survives updates. It starts empty, separate from the `data` folder that `npm start` uses. Set `TZ` to your own time zone, so the daily check runs at the right time. A container can't show Windows notifications.
 
 Keep the `127.0.0.1` part. The app has no login, so without it anyone on your network could open it, including your resume.
 
@@ -37,14 +37,17 @@ Keep the `127.0.0.1` part. The app has no login, so without it anyone on your ne
 
 - **Jobs:** every job found, on the left. The one you pick is on the right, with the skills you have, the ones you're missing, and the full description.
   - **Today** holds the day's picks: new arrivals first, at most three from one company, and each job only once. Later checks on the same day can add up to 5 more. **Good matches** are those scoring 65 or more out of 100.
-  - Filter by date, place, company or years asked for, and hide companies you don't want. **Copy all links** copies the links of the jobs in the list, one per line, so filters apply.
+  - Filter by date, place, company or years asked for, and hide companies you don't want.
+  - **Copy all links** copies the links of the jobs in the list, one per line. **Copy for AI** copies up to 40 of them with their full ads and your profile, ready to paste into any AI, because an AI often can't open careers pages itself.
+  - **Applying**, on each job, has messages for asking someone there to refer you, questions for an AI, a resume for that job, and links to look up pay, reviews and interview questions.
   - An ad that a company posts several times is shown once, with links to the others.
   - Keys: J and K move, O opens, S saves, A marks as applied, H hides, / searches.
-- **Companies:** type or paste any number of names or careers links. The app matches them to a list of about 22,000 careers pages, and looks for the rest on the companies' own websites. A company it can't read is followed by name, and its jobs come in from job boards and alert emails. You can also run a wide search across about 13,000 more companies. It takes around 30 minutes and can be stopped and continued.
+- **Applications:** the jobs you saved or applied to, from "To apply" to "Offer". When you mark a job as applied, the app plans a follow-up nine days later and writes the message for you. What's due shows at the top of the page and in the morning notification. You can add jobs you found elsewhere, and download everything as a spreadsheet.
+- **Companies:** type or paste any number of names or careers links. The app matches them to a list of about 22,000 careers pages, and looks for the rest on the companies' own websites. A company it can't read is followed by name, and its jobs come in from job boards and alert emails. You can also run a wide search across about 13,000 more companies. It takes around 30 minutes and can be stopped and continued. When a site suddenly lists far fewer jobs than before, the app warns you that the site may have changed.
 - **Skills:** how many more good matches each missing skill would give you.
 - **Alerts:** connect a mailbox, and the app reads your job alert emails with every check. See below.
 - **Profile:** your titles, places and skills, your resume, and your usual answers for application forms, ready to copy from any job.
-- **Settings:** when to check, and the AI for your resume.
+- **Settings:** when to check, your AI key, how to connect an AI assistant, and where your data is copied to.
 
 ## Job alert emails
 
@@ -52,14 +55,29 @@ Some careers sites refuse the app, and LinkedIn, Naukri and Indeed don't allow i
 
 It works with Gmail, Yahoo, iCloud, Zoho, Fastmail and other IMAP mailboxes, using an app password that you can cancel at any time. Outlook.com doesn't allow this, but you can forward its alerts to Gmail. The app looks at who sent your recent emails and their subjects, and opens only those from job sites or with words like "job alert" in the subject. Nothing is changed, sent or marked as read.
 
-## A resume for each job
+## AI help with a job
 
-With a key from OpenAI, Anthropic, Google Gemini or any service that accepts the OpenAI format, a button on each job adapts your resume to it and gives you a Word file.
+**Ask an AI about this job** answers four things: whether the job suits you, a cover letter, interview preparation, and any question from the application form. Without a key, the button copies the question with the ad and your resume, to paste into the AI you already use.
 
-- The AI may only use what your resume and profile say. The app checks every line for numbers, skills and names that aren't there. It puts your own words back, or removes the line, and tells you.
-- That check can't catch every exaggeration, so read the result before you send it.
-- Your name, email, phone number and links aren't sent. The rest of your resume and the ad are, and only when you press the button. You can see exactly what will be sent before you do.
+With a key from OpenAI, Anthropic, Google Gemini or any service that accepts the OpenAI format, the answers appear in the app. A key also lets you make a resume for each job, as a Word file.
+
+- The AI may only use what your resume and profile say. In a resume, the app checks every line for numbers, skills and names that aren't there. It puts your own words back, or removes the line, and tells you. For letters and form answers it lists what to check.
+- That can't catch every exaggeration, so read the result before you send it.
+- Your name, email, phone number and links aren't sent. The rest of your resume and the ad are, and only when you press a button.
 - On Gemini's free plan, Google's reviewers may read what is sent. Use a key with billing turned on.
+
+## Use it from your AI assistant
+
+GitHub Copilot, Claude Code, VS Code and other assistants on your computer can use the app directly, through the Model Context Protocol (MCP). Connect one while the app is running:
+
+```
+copilot mcp add --transport http job-fetcher http://localhost:4321/mcp
+claude mcp add --transport http job-fetcher http://localhost:4321/mcp
+```
+
+Then ask it things like "Which of today's jobs should I apply to first?" or "I applied to the Stripe one, remind me on Friday". It can read your profile, jobs and notes, update applications, add jobs and companies, and start a check. It can't apply for you.
+
+What an assistant reads goes to its own AI service. Your name and contact details are taken out of your resume first. Until you have confirmed your name under a job, the app can't do that, so your resume is left out.
 
 ## How the score works
 
@@ -67,9 +85,16 @@ Skills count most, then the title and how new the job is. The result is lowered 
 
 ## Your data
 
-Everything is in the `data` folder. Delete it to start over.
+Everything is in the `data` folder. Delete it to start over. Closed jobs that you never saved, applied to or hid are deleted after 90 days.
 
 Your resume's text, form answers, AI key and mail password are in `data/private.json`. On Windows it is encrypted, so only your Windows account on this computer can open it. On other systems, and in a container, it isn't encrypted, but only its owner can read it.
+
+Once a day the app copies everything to `data/backups` and keeps the last seven days. To go back to a day:
+
+1. Stop the app.
+2. In `data`, delete `jobs.db-wal` and `jobs.db-shm` if they are there.
+3. Copy `backups/<day>.db` over `jobs.db`. If there is a `backups/<day>.private.json`, copy it over `private.json`.
+4. Start the app.
 
 To move to another computer, copy the project without `node_modules`, then run `npm install` there. You'll have to enter the encrypted details again. The app keeps a file it can't open beside the new one, as `data/private.json.old-...`.
 

@@ -1,8 +1,9 @@
-import { resumePanel } from './resume.js';
+import { applicationsView, drawApplications, stageOf, STAGES, trackPanel } from './applications.js';
+import { applyPanel } from './apply.js';
 import { alertsView, answersForm, loadSetup, settingsView, setup } from './setup.js';
 
 export const $ = (id) => document.getElementById(id);
-const VIEWS = { jobs: 'Jobs', companies: 'Companies', skills: 'Skills', alerts: 'Alerts', profile: 'Profile', settings: 'Settings' };
+const VIEWS = { jobs: 'Jobs', applications: 'Applications', companies: 'Companies', skills: 'Skills', alerts: 'Alerts', profile: 'Profile', settings: 'Settings' };
 // Embedded panels, such as the one in the Copilot app, may ignore "open in a new tab" on a plain click.
 // There the local server opens links in the normal browser instead.
 const EMBEDDED = !!window.chrome?.webview;
@@ -14,8 +15,20 @@ let view = 'jobs';
 let polling = null;
 
 const real = (kids) => kids.flat(Infinity).filter((c) => c !== null && c !== undefined && c !== false);
-/** Replaces what is inside an element, skipping empty values. */
-export const fill = (el, ...kids) => el.replaceChildren(...real(kids));
+/**
+ * Replaces what is inside an element, skipping empty values. Someone typing there keeps the cursor, when that box or
+ * one with the same id is still there. Otherwise the rest of what they type would work as keyboard shortcuts.
+ * Pass a function when a box that stays gets new elements around it, because moving it already takes the cursor away.
+ */
+export function fill(el, ...kids) {
+  const at = el.contains(document.activeElement) ? document.activeElement : null;
+  const caret = typeof at?.selectionStart === 'number' ? [at.selectionStart, at.selectionEnd] : null;
+  el.replaceChildren(...real(kids.map((k) => (typeof k === 'function' ? k() : k))));
+  const box = at?.isConnected ? at : at?.id ? $(at.id) : null;
+  if (!box || box === document.activeElement) return;
+  box.focus({ preventScroll: true });
+  if (caret) box.setSelectionRange(...caret);
+}
 export function h(tag, props = {}, ...kids) {
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(props ?? {})) {
@@ -45,7 +58,27 @@ export function when(ms) {
   if (ms <= Date.now()) return 'in a moment';
   return `${new Date(ms).toDateString() === new Date().toDateString() ? 'today' : 'tomorrow'} at ${clock(ms)}`;
 }
-export const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+
+/** A day as the date boxes write it, such as "2027-01-04". */
+export const today = (d = new Date()) => [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((n) => String(n).padStart(2, '0')).join('-');
+/** A day in words: "today", "in 3 days", "5 days ago" or "on 4 January". */
+export function dayText(day) {
+  const noon = (s) => new Date(`${s}T12:00`);
+  const n = Math.round((noon(day) - noon(today())) / 86_400_000);
+  if (Math.abs(n) < 2) return ['yesterday', 'today', 'tomorrow'][n + 1];
+  if (n > 0 && n < 15) return `in ${n} days`;
+  if (n < 0 && n > -60) return `${-n} days ago`;
+  return `on ${noon(day).toLocaleDateString([], { day: 'numeric', month: 'long', ...(day.slice(0, 4) !== today().slice(0, 4) && { year: 'numeric' }) })}`;
+}
+export const copyText = (text) => navigator.clipboard.writeText(text);
+/** Calls `save` once a box is left alone for a moment, or left altogether, because boxes report every key. */
+export function settled(box, save) {
+  let wait;
+  for (const kind of ['input', 'change']) box.addEventListener(kind, () => { clearTimeout(wait); wait = setTimeout(save, 900); });
+  box.addEventListener('blur', () => { clearTimeout(wait); save(); });
+  return box;
+}
 
 let toastTimer;
 export function toast(text, action) {
@@ -79,8 +112,9 @@ const nextLink = () => h('a', { href: '#settings', id: 'next', title: `${S.nextC
   !S.nextCheck ? 'Daily check is off' : S.nextCheck <= Date.now() ? 'Next in a moment' : `Next at ${clock(S.nextCheck)}`);
 /** Takes in newly chosen times without loading everything again. */
 export const planned = (next) => { S.nextCheck = next; drawTop(); };
+const dueCount = () => S.planned.filter((day) => day <= today()).length;
 function drawTop() {
-  $('nav').replaceChildren(...(S.ready ? Object.entries(VIEWS).map(([k, label]) => h('a', { href: `#${k}`, 'aria-current': k === view ? 'page' : null }, k === 'jobs' && S.jobCount ? `Jobs (${S.jobCount.toLocaleString()})` : label)) : []));
+  $('nav').replaceChildren(...(S.ready ? Object.entries(VIEWS).map(([k, label]) => h('a', { href: `#${k}`, 'aria-current': k === view ? 'page' : null }, k === 'jobs' && S.jobCount ? `Jobs (${S.jobCount.toLocaleString()})` : k === 'applications' && dueCount() ? `${label} (${dueCount()} due)` : label)) : []));
   const busy = S.task.running;
   const canCheck = S.ready && (S.companies.length || S.lastCheck);
   fill($('check'), ...(canCheck ? [
@@ -107,7 +141,7 @@ async function keepCurrent() {
   if (S.task.running) return;
   const now = await api('GET', 'task').catch(() => null);
   if (!now) return;
-  if (now.running) { S.task = now; drawTop(); poll(); } else if (now.finishedAt !== S.task.finishedAt) { S = await api('GET', 'state'); drawTop(); if (view === 'jobs') await loadJobs(); }
+  if (now.running) { S.task = now; drawTop(); poll(); } else if (now.finishedAt !== S.task.finishedAt) { S = await api('GET', 'state'); drawTop(); await loadJobs().catch(() => {}); }
 }
 
 async function start(kind) {
@@ -130,7 +164,8 @@ function poll() {
     else if (kind === 'new') toast(`Checked the companies you added. ${fresh ? `Found ${plural(fresh, 'new job')}.` : 'They have nothing for you right now.'}`);
     else if (!fresh) toast('No new jobs this time.');
     else toast(`Found ${plural(fresh, 'new job')}. They are all under Jobs.`);
-    if (view === 'jobs') { drawTop(); await showArrivals(true); } else if (view === 'companies') render(); else drawTop();
+    if (view === 'companies') render(); else drawTop();
+    await loadJobs().catch((e) => toast(e.message));
     if (kind === 'check' && !error && !stopped && tab !== 'today' && jobs.some(TABS.today[1])) toast(`${fresh ? `Found ${plural(fresh, 'new job')}.` : 'No new jobs this time.'} Today's list is ready.`, ["See today's list", showToday]);
   }, 1500);
 }
@@ -155,14 +190,17 @@ const SORTS = {
 };
 const NO_FILTERS = { q: '', posted: '', place: '', company: '', mine: false, unopened: false };
 
-let jobs = [];
+export let jobs = [];
 let tab = null;
 let todaysAt = 0;
 let seenAt = 0;
 let sort = 'best';
 let filters = { ...NO_FILTERS };
 let picked = null;
+// On a small screen a job covers the list, so it's only opened when someone asked for that job.
+let openPicked = false;
 let loaded = { found: 0, at: 0 };
+let changes = 0;
 const descriptions = new Map();
 
 const ICONS = {
@@ -194,6 +232,16 @@ function shown() {
     && (!filters.unopened || !j.opened_at)).sort(SORTS[sort][1]);
 }
 
+/** Opens one job, from anywhere in the app. */
+export function showJob(id) {
+  const j = jobs.find((x) => x.id === id || x.repeats.some((r) => r.id === id));
+  if (!j) return;
+  tab = j.state === 'saved' ? 'saved' : j.state === 'applied' ? 'applied' : 'all';
+  filters = { ...NO_FILTERS };
+  picked = j.id;
+  openPicked = true;
+  go('jobs');
+}
 /** Shows only the jobs from one company, from anywhere in the app. */
 function showCompany(name) {
   tab = 'all';
@@ -211,24 +259,29 @@ function showToday() {
   go('jobs');
 }
 
-async function loadJobs() {
+export async function loadJobs() {
   const found = S.task.found;
-  const r = await api('GET', 'jobs');
+  let r;
+  let before;
+  // What is decided while the list is on its way isn't in it yet, so then it's fetched again.
+  do { before = changes; r = await api('GET', 'jobs'); } while (changes !== before);
   const picks = new Set(r.today?.ids);
   todaysAt = r.today?.at ?? 0;
-  jobs = r.jobs.map((j) => ({ ...j, text: `${j.title} ${j.company} ${j.location} ${j.ref ?? ''} ${j.matched.join(' ')} ${j.missing.map((m) => m.name).join(' ')} ${j.repeats.map((r) => `${r.ref ?? ''} ${r.location}`).join(' ')}`.toLowerCase(), today: [j, ...j.repeats].some((x) => picks.has(x.id)) }));
+  // A job stays the same object, so what's on the page about it keeps showing the latest.
+  const known = new Map(jobs.map((j) => [j.id, j]));
+  jobs = r.jobs.map((j) => Object.assign(known.get(j.id) ?? {}, j, { text: `${j.title} ${j.company} ${j.location} ${j.ref ?? ''} ${j.matched.join(' ')} ${j.missing.map((m) => m.name).join(' ')} ${j.repeats.map((r) => `${r.ref ?? ''} ${r.location}`).join(' ')}`.toLowerCase(), today: [j, ...j.repeats].some((x) => picks.has(x.id)) }));
   tab ??= jobs.some(TABS.today[1]) ? 'today' : 'all';
   loaded = { found, at: Date.now() };
   S.jobCount = jobs.filter(TABS.all[1]).length;
   drawTop();
+  if (view === 'applications') drawApplications();
   if (view !== 'jobs' || !$('list')) return;
   drawTools();
   drawList();
 }
 /** Adds jobs found by a running check as they come in. */
-async function showArrivals(finished = false) {
-  if (view !== 'jobs') return;
-  if (finished || (S.task.found > loaded.found && Date.now() - loaded.at > 4000)) await loadJobs().catch((e) => toast(e.message));
+async function showArrivals() {
+  if (view === 'jobs' && S.task.found > loaded.found && Date.now() - loaded.at > 4000) await loadJobs().catch((e) => toast(e.message));
 }
 
 /** Opening a posting marks it, so it is easy to see what has been looked at. */
@@ -238,29 +291,46 @@ function markOpened(j) {
   rowOf(j.id)?.classList.add('opened');
   if (picked !== j.id) pick(j.id); else drawDetail();
 }
-const jobLink = (j, label, props = {}) => h('a', { href: j.url, target: '_blank', rel: 'noopener noreferrer', onclick: () => setTimeout(() => markOpened(j)), onauxclick: (e) => { if (e.button === 1) setTimeout(() => markOpened(j)); }, ...props }, label);
+// A job added by hand may have no link.
+const jobLink = (j, label, props = {}) => (!j.url ? (props.class ? null : label) : h('a', { href: j.url, target: '_blank', rel: 'noopener noreferrer', onclick: () => setTimeout(() => markOpened(j)), onauxclick: (e) => { if (e.button === 1) setTimeout(() => markOpened(j)); }, ...props }, label));
 function openJob(j) {
+  if (!j.url) return toast('This job has no link.');
   if (EMBEDDED && S.opensLinks) api('POST', 'open', { url: j.url }).catch((e) => toast(e.message));
   else window.open(j.url, '_blank', 'noopener');
   markOpened(j);
 }
 
-async function setState(job, state, done, undo = true) {
+const DECIDED = ['state', 'stage', 'applied_on', 'next_step', 'next_on', 'notes'];
+/** Changes what you've decided about a job, shows it everywhere, and offers a way back. Returns what undoes it. */
+export async function track(job, change, done, { undo = true } = {}) {
   const j = jobs.find((x) => x.id === job.id) ?? job;
-  const before = j.state;
-  const list = shown();
+  const before = Object.fromEntries(DECIDED.map((k) => [k, j[k]]));
+  const list = view === 'jobs' ? shown() : [];
   const at = list.findIndex((x) => x.id === j.id);
   // Postings of the same ad go together, so hiding one hides them all.
-  await api('PUT', 'jobs/state', { ids: [j.id, ...j.repeats.map((r) => r.id)], state });
-  Object.assign(j, { state, state_at: Date.now() });
-  if (picked === j.id && !TABS[tab][1](j)) picked = (list[at + 1] ?? list[at - 1])?.id ?? null;
-  drawTools();
-  drawList();
-  toast(done, undo ? ['Undo', () => setState(j, before, 'Undone.', false)] : null);
+  changes++;
+  const r = await api('PUT', 'jobs/state', { ids: [j.id, ...j.repeats.map((r) => r.id)], ...change });
+  changes++;
+  Object.assign(j, r.job);
+  S.planned = r.planned;
+  drawTop();
+  if (view === 'applications') drawApplications();
+  if (view === 'jobs' && $('list')) {
+    if (picked === j.id && !TABS[tab][1](j)) picked = (list[at + 1] ?? list[at - 1])?.id ?? null;
+    drawTools();
+    drawList();
+  }
+  const back = () => track(j, before, 'Undone.', { undo: false });
+  if (done) toast(done, undo ? ['Undo', back] : null);
+  return back;
 }
-const save = (j) => setState(j, j.state === 'saved' ? '' : 'saved', j.state === 'saved' ? 'No longer saved.' : 'Saved.');
-const applied = (j) => setState(j, j.state === 'applied' ? '' : 'applied', j.state === 'applied' ? 'No longer marked as applied.' : 'Marked as applied.');
-const hide = (j) => setState(j, j.state === 'hidden' ? '' : 'hidden', j.state === 'hidden' ? 'Back in your list.' : 'Hidden.');
+const save = (j) => track(j, { state: j.state === 'saved' ? '' : 'saved' }, j.state === 'saved' ? 'No longer saved.' : 'Saved. It\'s under Applications too.');
+const applied = async (j) => {
+  if (j.state === 'applied') return track(j, { state: '' }, 'No longer marked as applied.');
+  const back = await track(j, { state: 'applied' }, null);
+  toast(`Marked as applied. You'll be reminded to follow up ${dayText(j.next_on)}.`, ['Undo', back]);
+};
+const hide = (j) => track(j, { state: j.state === 'hidden' ? '' : 'hidden' }, j.state === 'hidden' ? 'Back in your list.' : 'Hidden.');
 async function hideCompany(company) {
   const { blocked } = S.profile;
   S = await api('PUT', 'profile', { ...S.profile, blocked: [...blocked, company] });
@@ -271,12 +341,19 @@ async function hideCompany(company) {
 
 /** Copies the link of every job in the list, one per line. */
 async function copyLinks(list) {
-  await navigator.clipboard.writeText(list.map((j) => j.url).join('\n'));
-  toast(`Copied ${plural(list.length, 'link')}.`);
+  const links = list.map((j) => j.url).filter(Boolean);
+  await copyText(links.join('\n'));
+  toast(`Copied ${plural(links.length, 'link')}.`);
+}
+/** Copies the jobs in the list with their ads and your profile. Many careers pages can't be opened by an AI, so links alone aren't enough. */
+async function copyForAi(list) {
+  const r = await api('POST', 'for-ai', { ids: list.slice(0, 40).map((j) => j.id) });
+  await copyText(r.text);
+  toast(`Copied ${list.length > r.count ? `the first ${r.count} jobs` : plural(r.count, 'job')} with the ads and your profile. Paste it into any AI to have them ranked.`);
 }
 
 const rowOf = (id) => $('list')?.querySelector(`[data-id="${CSS.escape(id)}"]`);
-const facts = (j) => [j.posted ? `posted ${ago(j.posted)}` : null, j.years !== null && `asks for ${j.years}+ years`, j.via === 'linkedin' ? 'from a LinkedIn alert' : j.via === 'email' ? `from ${{ naukri: 'a Naukri', indeed: 'an Indeed', glassdoor: 'a Glassdoor' }[j.site] ?? 'an'} email alert` : j.via === 'board' ? `from ${j.id.startsWith('adzuna') ? 'Adzuna' : 'Himalayas'}` : null, j.ref && `ID ${j.ref}`, j.repeats.length > 0 && `posted ${j.repeats.length + 1} times`].filter(Boolean);
+const facts = (j) => [j.posted ? `posted ${ago(j.posted)}` : null, j.years !== null && `asks for ${j.years}+ years`, j.via === 'linkedin' ? 'from a LinkedIn alert' : j.via === 'email' ? `from ${{ naukri: 'a Naukri', indeed: 'an Indeed', glassdoor: 'a Glassdoor' }[j.site] ?? 'an'} email alert` : j.via === 'board' ? `from ${j.id.startsWith('adzuna') ? 'Adzuna' : 'Himalayas'}` : j.via === 'own' ? 'added by you' : null, j.ref && `ID ${j.ref}`, j.repeats.length > 0 && `posted ${j.repeats.length + 1} times`].filter(Boolean);
 
 function row(j) {
   const quick = (name, label, on, run) => h('button', { class: 'icon', 'aria-label': `${label}: ${j.title}`, title: label, 'aria-pressed': on === null ? null : String(on), onclick: act(() => run(j)) }, icon(name, on));
@@ -285,7 +362,7 @@ function row(j) {
     h('div', {},
       h('h3', {}, jobLink(j, j.title), j.isNew && h('span', { class: 'badge' }, 'New')),
       h('p', {}, h('strong', {}, j.company), ` · ${j.location || 'Location not given'}`),
-      h('p', { class: 'soft' }, facts(j).join(' · '), h('span', { class: 'mark' }, ' · opened'), ['saved', 'applied'].includes(j.state) && ` · ${j.state}`, !j.open && ' · closed')),
+      h('p', { class: 'soft' }, facts(j).join(' · '), h('span', { class: 'mark' }, ' · opened'), stageOf(j) && ` · ${j.state === 'saved' ? 'saved' : STAGES[stageOf(j)].toLowerCase()}`, !j.open && ' · posting closed')),
     h('div', { class: 'quick' }, quick('save', j.state === 'saved' ? 'Remove from saved' : 'Save', j.state === 'saved', save), quick('hide', j.state === 'hidden' ? 'Bring back' : 'Hide', null, hide)));
 }
 
@@ -299,7 +376,8 @@ async function drawList() {
   fill($('count'), h('span', { title: tab === 'today' ? `Picked ${ago(todaysAt)}` : null }, list.length === total ? plural(total, 'job') : `${list.length.toLocaleString()} of ${plural(total, 'job')}`),
     h('div', { class: 'row' },
       active() && h('button', { class: 'quiet', onclick: () => { filters = { ...NO_FILTERS }; drawTools(true); drawList(); } }, 'Clear filters'),
-      list.length > 0 && h('button', { onclick: act(() => copyLinks(list)) }, 'Copy all links')));
+      list.length > 0 && h('button', { onclick: act(() => copyLinks(list)) }, 'Copy all links'),
+      list.length > 0 && h('button', { title: 'Copies these jobs with the text of their ads and your profile, to paste into an AI', onclick: act(() => copyForAi(list)) }, 'Copy for AI')));
   if (!list.length) { box.replaceChildren(h('li', { class: 'empty' }, ...nothing())); picked = null; drawDetail(); return; }
   if (!list.some((j) => j.id === picked)) picked = list[0].id;
   // Keep the row someone is looking at in the same place when the list changes around it.
@@ -309,11 +387,13 @@ async function drawList() {
   const rows = list.map(row);
   box.replaceChildren(...rows.slice(0, 150));
   drawDetail();
+  if (openPicked) { openPicked = false; $('detail').classList.add('open'); }
   for (let i = 150; i < rows.length; i += 150) {
     await new Promise((next) => setTimeout(next));
     if (mine !== turn) return;
     box.append(...rows.slice(i, i + 150));
   }
+  if (!anchorId && list.findIndex((j) => j.id === picked) > 5) rowOf(picked)?.scrollIntoView({ block: 'center' });
   if (anchorId) { const same = rowOf(anchorId); if (same) box.scrollTop = same.offsetTop - offset; }
 }
 
@@ -327,8 +407,16 @@ function pick(id, open = false) {
   if (open) $('detail').classList.add('open');
 }
 
+// The job on the right. Its two panels with things to fill in stay the same as long as that job is shown.
 let detailOf = null;
 let panel = null;
+let tracker = null;
+let buttons = null;
+const actions = (j) => [jobLink(j, 'Open job post', { class: 'primary' }),
+  h('button', { 'aria-pressed': String(j.state === 'saved'), onclick: act(() => save(j)) }, j.state === 'saved' ? 'Saved' : 'Save'),
+  h('button', { 'aria-pressed': String(j.state === 'applied'), onclick: act(() => applied(j)) }, 'Applied'),
+  h('button', { onclick: act(() => hide(j)) }, j.state === 'hidden' ? 'Bring back' : 'Hide'),
+  h('button', { class: 'quiet', onclick: act(() => hideCompany(j.company)) }, `Hide ${j.company}`)];
 async function drawDetail() {
   const box = $('detail');
   const j = jobs.find((x) => x.id === picked);
@@ -337,18 +425,21 @@ async function drawDetail() {
   const before = jobs.find((x) => x.id !== j.id && x.state === 'applied' && x.company === j.company && x.title.toLowerCase() === j.title.toLowerCase());
   const { years } = S.profile;
   const text = h('div', { class: 'text' }, descriptions.get(j.id) ?? 'Loading...');
-  const keep = detailOf === j.id ? box.scrollTop : 0;
+  const same = detailOf === j.id;
+  const keep = same ? box.scrollTop : 0;
+  const tracked = !!stageOf(j);
+  if (same && tracked) tracker?.sync();
+  // Someone may be typing in one of the panels. Drawing everything again would take the cursor away.
+  if (same && tracked === !!tracker && [tracker?.el, panel].some((el) => el?.contains(document.activeElement))) return fill(buttons, actions(j));
+  if (!same) panel = applyPanel(j);
+  tracker = tracked ? (same && tracker) || trackPanel(j) : null;
   fill(box,
     h('button', { class: 'quiet back', onclick: () => box.classList.remove('open') }, 'Back to the list'),
     h('header', {}, h('h2', {}, j.title), h('p', {}, h('strong', {}, j.company), ` · ${j.location || 'Location not given'}`), h('p', { class: 'soft' }, facts(j).join(' · '))),
-    h('div', { class: 'row' }, jobLink(j, 'Open job post', { class: 'primary' }),
-      h('button', { 'aria-pressed': String(j.state === 'saved'), onclick: act(() => save(j)) }, j.state === 'saved' ? 'Saved' : 'Save'),
-      h('button', { 'aria-pressed': String(j.state === 'applied'), onclick: act(() => applied(j)) }, 'Applied'),
-      h('button', { onclick: act(() => hide(j)) }, j.state === 'hidden' ? 'Bring back' : 'Hide'),
-      h('button', { class: 'quiet', onclick: act(() => hideCompany(j.company)) }, `Hide ${j.company}`)),
-    before && h('p', { class: 'warn' }, `You already applied for this title at ${j.company}${before.state_at ? `, ${ago(before.state_at)}` : ''}.`),
-    j.state === 'applied' && j.state_at && h('p', { class: 'soft' }, `You applied ${ago(j.state_at)}.`),
+    buttons = h('div', { class: 'row' }, actions(j)),
+    before && h('p', { class: 'warn' }, `You already applied for this title at ${j.company}${before.applied_on ? `, ${dayText(before.applied_on)}` : ''}.`),
     !j.open && h('p', { class: 'warn' }, 'This posting has closed.'),
+    tracker?.el,
     h('section', { class: 'why' },
       h('h3', {}, h('span', { class: `score${j.score >= S.good ? ' good' : ''}` }, String(j.score)), j.partial ? ' Rough score, from the title only' : j.score >= S.good ? ' Good match' : ' Match score'),
       j.concerns.map((c) => h('p', { class: 'warn' }, `${c}.`)),
@@ -357,7 +448,7 @@ async function drawDetail() {
       j.missing.length > 0 && h('div', {}, h('p', { class: 'soft' }, `Missing (${j.missing.length})`), chips(j.missing.map((m) => h('span', { class: 'chip lack' }, m.learning ? `${m.name} (learning)` : m.name))))),
     (j.backup || (j.linkedin && j.via !== 'linkedin')) && h('p', { class: 'links soft' }, j.backup && link(j.backup, 'Backup link, if the post does not open'), j.linkedin && j.via !== 'linkedin' && link(j.linkedin, 'Also on LinkedIn')),
     j.repeats.length > 0 && h('div', {}, h('p', { class: 'soft' }, `The same ad is posted ${j.repeats.length + 1} times. The others:`), h('p', { class: 'links' }, j.repeats.map((r) => link(r.url, [r.ref && `ID ${r.ref}`, r.location].filter(Boolean).join(', '))))),
-    detailOf === j.id && panel ? panel : (panel = resumePanel(j)),
+    panel,
     h('section', {}, h('h3', {}, 'About the job'), text));
   box.scrollTop = keep;
   detailOf = j.id;
@@ -365,7 +456,7 @@ async function drawDetail() {
     try {
       const { description } = await api('GET', `jobs/${encodeURIComponent(j.id)}`);
       if (description) descriptions.set(j.id, description);
-      text.textContent = description || (j.via === 'linkedin' ? 'LinkedIn alerts give only the title. Open the post to read the rest.' : 'The description will be read at the next check. Open the post to read it now.');
+      text.textContent = description || (j.via === 'linkedin' ? 'LinkedIn alerts give only the title. Open the post to read the rest.' : j.via === 'own' ? 'You added this job without its text.' : 'The description will be read at the next check. Open the post to read it now.');
     } catch (e) { text.textContent = e.message; }
   }
 }
@@ -396,7 +487,8 @@ function drawTools(resetSearch = false) {
     h('label', { class: 'pickone sort' }, h('span', {}, 'Sort'), h('select', { onchange: (e) => { sort = e.target.value; drawList(); $('list').scrollTop = 0; } }, Object.entries(SORTS).map(([k, [text]]) => h('option', { value: k, selected: k === sort }, text)))));
   if (resetSearch) $('q').value = filters.q;
   const blocked = S.companies.filter((c) => c.status === 'blocked');
-  $('note').replaceChildren(...(blocked.length ? [h('details', {}, h('summary', {}, `${plural(blocked.length, 'site')} refused automated requests`), h('p', { class: 'links' }, 'Open them yourself: ', blocked.map((c) => link(c.url, c.name))))] : []));
+  const fewer = S.companies.filter((c) => c.status === 'fewer');
+  $('note').replaceChildren(...(fewer.length ? [h('details', {}, h('summary', { class: 'warn' }, `${plural(fewer.length, 'site')} may have changed and ${fewer.length === 1 ? 'lists' : 'list'} far fewer jobs than before`), h('p', { class: 'links' }, 'Open them yourself for now: ', fewer.map((c) => link(c.url, c.name))))] : []), ...(blocked.length ? [h('details', {}, h('summary', {}, `${plural(blocked.length, 'site')} refused automated requests`), h('p', { class: 'links' }, 'Open them yourself: ', blocked.map((c) => link(c.url, c.name))))] : []));
 }
 
 function jobsView() {
@@ -431,7 +523,7 @@ const statusOf = (c) => {
   if (c.byName) return h('p', { class: 'soft' }, mine ?? (c.checked_at ? 'No jobs seen yet' : S.task.running ? 'Looking for its careers page' : 'The next check looks for its careers page'));
   if (!c.status) return h('p', { class: 'soft' }, 'Not checked yet');
   if (c.status === 'ok') return h('p', { class: 'soft' }, mine ?? 'Nothing for you right now', c.note ? `. ${c.note}.` : '');
-  return h('p', { class: 'warn' }, c.note);
+  return [h('p', { class: 'warn' }, `${c.note}.`.replace('..', '.')), c.status === 'fewer' && mine && h('p', { class: 'soft' }, mine)];
 };
 const addAll = (list, instead) => act(async () => {
   const r = await api('POST', 'companies', { companies: list.map(({ name, ats, board }) => ({ name, ats, board })), instead });
@@ -601,7 +693,7 @@ function render() {
   view = VIEWS[wanted] ? wanted : 'jobs';
   drawTop();
   document.title = S.ready ? `${VIEWS[view]} - Job fetcher` : 'Job fetcher';
-  const page = !S.ready ? welcomeView : { jobs: jobsView, companies: companiesView, skills: skillsView, alerts: alertsView, profile: profileView, settings: settingsView }[view];
+  const page = !S.ready ? welcomeView : { jobs: jobsView, applications: applicationsView, companies: companiesView, skills: skillsView, alerts: alertsView, profile: profileView, settings: settingsView }[view];
   document.body.classList.toggle('split-view', S.ready && view === 'jobs');
   fill($('main'), page());
   if (!S.ready || view !== 'jobs') return;

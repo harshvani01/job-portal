@@ -6,6 +6,9 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+  schedule:
+    # Once a month, so that the image also gets security fixes in Node and Alpine.
+    - cron: '17 5 3 * *'
 
 permissions:
   contents: read

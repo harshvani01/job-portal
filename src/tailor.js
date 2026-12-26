@@ -152,7 +152,7 @@ const LOOSE_MARKER = /[[({<]\s*private[\s_\p{Pd}]*(\d+)\s*[\])}>]|\bprivate\p{Pd
  * Returns a test that lists anything in a text that the resume and confirmed skills don't contain. `look` says how closely:
  * 'claims' for numbers and skills, 'names' to add words that look like names, 'words' to add every word.
  */
-function factCheck(source, skills) {
+export function factCheck(source, skills) {
   const held = skillSet([...findSkills(source), ...skills]);
   const words = new Set([source, ...held].flatMap(wordsOf));
   const markers = new Set(source.match(MARKER));
@@ -171,12 +171,17 @@ function factCheck(source, skills) {
   };
 }
 
+/** Writes every marker the way the app does. */
+export const tidyMarkers = (text) => text.replace(LOOSE_MARKER, (m, a, b) => `[private-${a ?? b}]`);
+/** Puts private details back where their markers are. */
+export const putBack = (text, secrets) => text.replace(MARKER, (m, n) => secrets[n - 1] ?? m);
+
 /** Turns an answer into a resume. Anything not found in the original is put back to the person's own words, or removed. */
 export function checkAnswer(answer, { name, contact, blocks, skills, secrets = [] }) {
   const source = blocks.join('\n');
   const isNew = factCheck(source, skills);
   const text = (v, max = 500) => {
-    const s = typeof v === 'string' ? v.replace(LOOSE_MARKER, (m, a, b) => `[private-${a ?? b}]`).replace(/\s+/g, ' ').replace(BULLET, '').trim() : '';
+    const s = typeof v === 'string' ? tidyMarkers(v).replace(/\s+/g, ' ').replace(BULLET, '').trim() : '';
     // A marker cut in half couldn't be turned back.
     return s.length > max ? s.slice(0, max).replace(/\[[^\]]{0,12}$/, '').trim() : s;
   };
@@ -227,14 +232,20 @@ export function checkAnswer(answer, { name, contact, blocks, skills, secrets = [
   return { ...made, left, fixed: made.fixed.filter((f) => f.said !== f.now) };
 }
 
+/** The name to leave out of what an AI gets. Stops when it isn't known or isn't in the resume, because then it can't be left out. */
+export function nameToHide(resume, person) {
+  const name = String(person ?? resume.person ?? '').replace(/\s+/g, ' ').trim();
+  if (!name) throw new Error('Enter your full name first, so the app can leave it out of what the AI gets');
+  if (!hasName(resume.text, name)) throw new Error(`"${name}" isn't in your resume, so the app can't leave it out of what the AI gets. Write your name the way your resume does.`);
+  return name;
+}
+
 /** What an AI would get for one job, and the parts of the resume behind it. `person` is the name to leave out. */
 export async function prepare(job, profile, person) {
   const resume = await getPrivate('resume');
   if (!resume) throw new Error('Choose your resume under Profile first, so the app has its text');
   if (job.description.length < 200) throw new Error("The app doesn't have this ad's text, so it can't adapt your resume to it");
-  const name = String(person ?? resume.person ?? '').replace(/\s+/g, ' ').trim();
-  if (!name) throw new Error('Enter your full name first, so the app can leave it out of what the AI gets');
-  if (!hasName(resume.text, name)) throw new Error(`"${name}" isn't in your resume, so the app can't leave it out of what the AI gets. Write your name the way your resume does.`);
+  const name = nameToHide(resume, person);
   const parts = { ...splitResume(resume.text, name), skills: profile.skills };
   return { parts, name, request: buildRequest({ ...parts, job }) };
 }

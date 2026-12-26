@@ -27,8 +27,12 @@ db.exec(`
 `);
 
 // Columns added after the first version.
-const columns = new Set(db.prepare('PRAGMA table_info(jobs)').all().map((c) => c.name));
-for (const [name, type] of [['opened_at', 'INTEGER'], ['state_at', 'INTEGER'], ['offered_at', 'INTEGER'], ['gig', 'INTEGER'], ['ad_key', 'TEXT']]) if (!columns.has(name)) db.exec(`ALTER TABLE jobs ADD COLUMN ${name} ${type}`);
+function addColumns(table, wanted) {
+  const has = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name));
+  for (const [name, type] of Object.entries(wanted)) if (!has.has(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
+}
+addColumns('jobs', { opened_at: 'INTEGER', state_at: 'INTEGER', offered_at: 'INTEGER', gig: 'INTEGER', ad_key: 'TEXT', stage: 'TEXT', applied_on: 'TEXT', next_step: 'TEXT', next_on: 'TEXT', notes: 'TEXT' });
+addColumns('companies', { usual: 'INTEGER' });
 db.exec('CREATE INDEX IF NOT EXISTS jobs_ad ON jobs (ad_key)');
 
 const prepared = new Map();

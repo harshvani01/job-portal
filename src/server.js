@@ -4,28 +4,34 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { all, getSetting, one, run, setSetting } from './db.js';
 import { aiStatus, connectAi, disconnectAi } from './ai.js';
+import { answersAbout, ask, forAi } from './ask.js';
 import { BY_NAME, addCompany, addMany, dropCompany, suggestCompanies } from './companies.js';
 import { resumeDocx } from './docx.js';
-import { BOARDS, GOOD, checkAll, checkNew, EMPTY_PROFILE, getProfile, importJobs, rankedJobs, rereadPostings, stopTask, task, wideSearch } from './engine.js';
-import { concernsAbout } from './fit.js';
+import { BOARDS, GOOD, EMPTY_PROFILE, getProfile, importJobs, rankedJobs, rereadPostings, stopTask, task, wideSearch } from './engine.js';
 import { readAlert, searchLinks } from './linkedin.js';
+import { jobList } from './list.js';
 import { connectMailbox, disconnectMailbox, mailStatus, mailToCheck, readMailbox } from './mail.js';
+import { answerAssistant } from './mcp.js';
 import { openInBrowser } from './open.js';
-import { explain, skillGains } from './match.js';
-import { placeTags, searchCountry } from './places.js';
+import { skillGains } from './match.js';
+import { searchCountry } from './places.js';
 import { ENCRYPTED, getPrivate, loadPrivate, setPrivate } from './private.js';
 import { groupRepeats } from './repeats.js';
 import { readResume, resumeText, suggestDomains, suggestTitles } from './resume.js';
-import { DOMAINS, normalizeSkill, skillSet } from './skills.js';
-import { backupLink, careersUrl } from './sources/index.js';
+import { start, startCheck, startNew, startWaiting } from './run.js';
+import { DOMAINS, normalizeSkill } from './skills.js';
+import { careersUrl } from './sources/index.js';
 import { guessName, hasName, madeResume, makeResume, prepare, resumeFileName } from './tailor.js';
 import { companyKey } from './text.js';
-import { dayStart, getDaily, isDue, nextCheck, seenToday, setDaily, tick, updateToday } from './today.js';
+import { getDaily, isDue, nextCheck, seenToday, setDaily, tick, updateToday } from './today.js';
+import { addOwnJob, applicationsCsv, dayOf, dueSteps, plannedDays, readJobPage, track } from './track.js';
+import { backupStatus, upkeep } from './upkeep.js';
 import { ON_WINDOWS, notify, setStartsWithWindows, startsWithWindows } from './windows.js';
 
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const FILES = {
   '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/setup.js': ['setup.js', 'text/javascript'], '/resume.js': ['resume.js', 'text/javascript'],
+  '/apply.js': ['apply.js', 'text/javascript'], '/applications.js': ['applications.js', 'text/javascript'],
   '/style.css': ['style.css', 'text/css'], '/icon.svg': ['icon.svg', 'image/svg+xml'],
 };
 // A container has no browser to open links in.
@@ -35,6 +41,7 @@ class Refused extends Error {}
 const need = (ok, message) => { if (!ok) throw new Refused(message); };
 /** Shows the person why something failed, instead of a general error. */
 const told = (work) => work.catch((e) => { throw new Refused(e.message); });
+const tell = (work) => { try { return work(); } catch (e) { throw new Refused(e.message); } };
 class Download { constructor(name, bytes, type) { Object.assign(this, { name, bytes, type }); } }
 
 async function body(req, limit = 1_000_000) {
@@ -70,7 +77,7 @@ function state() {
       : { ...c, url: careersUrl(c), matches: matches[c.id] ?? 0 })),
     suggestions: suggestCompanies(profile), titleIdeas: suggestTitles(profile.skills).filter((t) => !profile.titles.includes(t)),
     boards: BOARDS.map((b) => ({ ...b, on: getSetting('boards', { himalayas: true, adzuna: false })[b.id] === true })), adzunaReady: !!(keys.adzunaId && keys.adzunaKey),
-    lastCheck: getSetting('lastCheck'), nextCheck: nextCheck(), wide: getSetting('wide'), task, links: searchLinks(profile),
+    lastCheck: getSetting('lastCheck'), nextCheck: nextCheck(), planned: plannedDays(), wide: getSetting('wide'), task, links: searchLinks(profile),
   };
 }
 
@@ -79,33 +86,8 @@ async function settings() {
   const { unreadable = false, resume = null, answers = [] } = await loadPrivate();
   return {
     daily: { ...getDaily(), next: nextCheck() }, windows: ON_WINDOWS && HAS_BROWSER, startup: startsWithWindows(), encrypted: ENCRYPTED, unreadable,
-    ai: await aiStatus(), mail: await mailStatus(), answers,
+    ai: await aiStatus(), mail: await mailStatus(), answers, backup: backupStatus(),
     resume: resume && { name: resume.name, at: resume.at, person: resume.person ?? guessName(resume.text), confirmed: !!resume.person },
-  };
-}
-
-/** Every job, with what the page needs to filter, sort and explain it. */
-function jobList() {
-  const profile = getProfile();
-  const have = skillSet(profile.skills);
-  const learning = skillSet(profile.learning);
-  const jobs = rankedJobs(profile);
-  // "New" lasts until the next morning, so checking again later in the day doesn't clear it.
-  // After the very first check everything is new, and marking it would say nothing.
-  const first = jobs.reduce((min, j) => Math.min(min, j.first_seen), Infinity);
-  const since = Math.max(Math.min(getSetting('lastCheck')?.at ?? 0, dayStart()), first + 1);
-  const refOf = (j) => { const ref = j.id.slice(j.company_id.length + 1); return ref.includes('://') || j.via === 'email' ? null : ref; };
-  return {
-    today: getSetting('today'),
-    jobs: groupRepeats(jobs).map(({ reqs, company_id, ad_key: _, gig, ...j }) => {
-      const { matched, missing } = explain({ reqs }, have);
-      return {
-        ...j, ref: refOf({ ...j, company_id }), backup: backupLink({ ...j, company_id }), site: j.via === 'email' ? company_id : null, open: !!j.open, partial: !!j.partial, isNew: j.first_seen >= since,
-        places: [...new Set([j, ...j.repeats].flatMap((r) => placeTags(r.location, profile.country)))], concerns: concernsAbout({ ...j, gig }, profile, have),
-        repeats: j.repeats.map((r) => ({ id: r.id, ref: refOf(r), url: r.url, location: r.location, posted: r.posted, opened_at: r.opened_at })),
-        matched, missing: missing.map((m) => ({ name: m, learning: m.split(' or ').some((s) => learning.has(s.toLowerCase())) })),
-      };
-    }),
   };
 }
 
@@ -118,19 +100,10 @@ function skillReport(url) {
   return { jobs: jobs.length, good, top: gains.filter((g) => g.asked > 1).slice(0, 20), learning: { skills: profile.learning, gained: more(profile.learning) }, tried: { skills: tried, gained: more(tried) } };
 }
 
-let newWaiting = false;
-function start(work) {
-  need(!task.running, 'A check is already running');
-  work().then(() => updateToday()).catch((e) => { task.error = e.message; }).finally(startWaiting);
-}
-const startWaiting = () => { if (newWaiting && !task.running) { newWaiting = false; start(checkNew); } };
-/** Checks companies that were just added, now or as soon as the running check is over. */
-const startNew = () => { if (task.running) newWaiting = true; else start(checkNew); };
-
 async function api(req, url) {
   const route = `${req.method} ${url.pathname}`;
   const id = decodeURIComponent(url.pathname.split('/')[3] ?? '');
-  switch (route.replace(/^((?:DELETE|PUT|GET) \/api\/(?:companies|jobs)|(?:GET|POST) \/api\/resumes)\/.+$/, '$1/:id')) {
+  switch (route.replace(/^((?:DELETE|PUT|GET) \/api\/(?:companies|jobs)|(?:GET|POST) \/api\/(?:resumes|ask))\/.+$/, '$1/:id')) {
     case 'GET /api/state': return state();
     case 'GET /api/task': return task;
     case 'POST /api/resume': {
@@ -147,6 +120,9 @@ async function api(req, url) {
     case 'PUT /api/profile': {
       const next = cleanProfile(await json(req));
       need(next.titles.length, 'Add at least one job title');
+      // Some sites are searched for these, so how many jobs they list starts from scratch.
+      const { titles, locations } = getProfile();
+      if (String([titles, locations]) !== String([next.titles, next.locations])) run('UPDATE companies SET usual = NULL');
       setSetting('profile', next);
       return state();
     }
@@ -156,7 +132,7 @@ async function api(req, url) {
       const { companies, instead } = await json(req);
       const list = (companies ?? []).slice(0, 200);
       need(list.length, 'Choose at least one company');
-      for (const c of list) { try { addCompany(c); } catch (e) { throw new Refused(e.message); } }
+      for (const c of list) tell(() => addCompany(c));
       if (instead) dropCompany(String(instead));
       if (getSetting('lastCheck')) startNew();
       return { added: list.map((c) => c.name), state: state() };
@@ -175,17 +151,25 @@ async function api(req, url) {
       setSetting('boards', { himalayas: b.himalayas !== false, adzuna: b.adzuna === true });
       return state();
     }
-    // Asked for first, so that the check is already running when the page gets its answer.
-    case 'POST /api/check': { const also = await mailToCheck(); start(() => checkAll({ also })); return task; }
-    case 'POST /api/wide': start(wideSearch); return task;
+    case 'POST /api/check': return told(startCheck());
+    case 'POST /api/wide': need(!task.running, 'A check is already running'); start(wideSearch); return task;
     case 'POST /api/stop': stopTask(); return task;
     case 'GET /api/jobs': return jobList();
     case 'GET /api/jobs/:id': { const j = one('SELECT description FROM jobs WHERE id = ?', id); need(j, 'That job is no longer stored'); return j; }
     case 'PUT /api/jobs/:id': {
-      const { state: next, ids } = await json(req);
-      need(['', 'saved', 'applied', 'hidden'].includes(next) && Array.isArray(ids), 'Unknown state');
-      for (const j of ids.slice(0, 500)) run('UPDATE jobs SET state = ?, state_at = ? WHERE id = ?', next, Date.now(), String(j));
-      return { ok: true };
+      const { ids, ...change } = await json(req);
+      need(Array.isArray(ids) && ids.length, 'Unknown job');
+      return tell(() => ({ job: track(ids.slice(0, 500), change), planned: plannedDays() }));
+    }
+    case 'POST /api/jobs': { const job = await json(req); return tell(() => ({ ...addOwnJob(job), planned: plannedDays() })); }
+    case 'POST /api/jobs/read': return told(readJobPage(String((await json(req)).url ?? '')));
+    case 'GET /api/applications.csv': return new Download(`Applications ${dayOf()}.csv`, Buffer.from(applicationsCsv()), 'text/csv; charset=utf-8');
+    case 'POST /api/for-ai': { const { ids } = await json(req); need(Array.isArray(ids), 'Unknown jobs'); return told(forAi(ids)); }
+    case 'GET /api/ask/:id': return answersAbout(id);
+    case 'POST /api/ask/:id': {
+      const job = one('SELECT id, title, company, location, description FROM jobs WHERE id = ?', id);
+      need(job, 'That job is no longer stored');
+      return told(ask(job, await json(req)));
     }
     case 'POST /api/opened': run('UPDATE jobs SET opened_at = ? WHERE id = ?', Date.now(), String((await json(req)).id)); return { ok: true };
     case 'POST /api/open': {
@@ -201,9 +185,9 @@ async function api(req, url) {
     }
     case 'POST /api/seen': seenToday(); return { ok: true };
     case 'GET /api/settings': return settings();
-    case 'PUT /api/daily': { const d = await json(req); try { setDaily(d); } catch (e) { throw new Refused(e.message); } return settings(); }
+    case 'PUT /api/daily': { const d = await json(req); tell(() => setDaily(d)); return settings(); }
     case 'PUT /api/startup': need(ON_WINDOWS && HAS_BROWSER, 'This only works on Windows'); await told(setStartsWithWindows((await json(req)).on === true)); return settings();
-    case 'POST /api/notify': need(ON_WINDOWS && HAS_BROWSER, 'This only works on Windows'); await told(notifyToday(updateToday(), req.headers.host)); return { ok: true };
+    case 'POST /api/notify': need(ON_WINDOWS && HAS_BROWSER, 'This only works on Windows'); await told(notifyToday(updateToday(), req.headers.host, { due: dueSteps() })); return { ok: true };
     case 'PUT /api/ai': await told(connectAi(await json(req))); return settings();
     case 'DELETE /api/ai': await disconnectAi(); return settings();
     case 'PUT /api/mail': await told(connectMailbox(await json(req))); return settings();
@@ -232,10 +216,16 @@ async function api(req, url) {
   }
 }
 
-/** Tells the person about today's list, in a Windows notification that opens it. */
-async function notifyToday(list, host, more = false) {
-  const lines = list.slice(0, 3).map((j) => `${j.score}  ${j.title.trim()}, ${j.company}`);
-  await notify({ title: list.length ? `${list.length} ${more ? 'more ' : ''}${list.length === 1 ? 'job' : 'jobs'} picked for you today` : 'Nothing new worth your time today', lines, url: `http://${host}/#jobs` });
+/** Tells the person about jobs just picked and next steps that are due, in a Windows notification that opens the app. */
+async function notifyToday(list, host, { more = false, due = [] } = {}) {
+  const steps = `${due.length} next ${due.length === 1 ? 'step' : 'steps'} due today`;
+  const jobLines = list.map((j) => `${j.score}  ${j.title.trim()}, ${j.company}`);
+  const stepLines = due.map((j) => `${j.next_step ?? 'Next step'}: ${j.title.trim()}, ${j.company}`);
+  await notify({
+    title: list.length ? `${list.length} ${more ? 'more ' : ''}${list.length === 1 ? 'job' : 'jobs'} picked for you today` : due.length ? steps : 'Nothing new worth your time today',
+    // Windows shows three lines at most.
+    lines: list.length && due.length ? [...jobLines.slice(0, 2), `And ${steps}`] : [...jobLines, ...stepLines].slice(0, 3), url: `http://${host}/#${list.length || !due.length ? 'jobs' : 'applications'}`,
+  });
 }
 
 const HEADERS = {
@@ -251,10 +241,15 @@ export function createServer() {
       // The port isn't checked, because a container can be published on a different one.
       const { host = '', origin } = req.headers;
       const foreign = (origin && origin !== `http://${host}`) || req.headers['sec-fetch-site'] === 'cross-site';
-      if (!/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host) || (foreign && req.url.startsWith('/api/'))) return send(403, { error: 'Not allowed' });
+      if (!/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host) || (foreign && /^\/(?:api\/|mcp\b)/.test(req.url))) return send(403, { error: 'Not allowed' });
       const url = new URL(req.url, `http://${req.headers.host}`);
       const file = req.method === 'GET' && FILES[url.pathname];
       if (file) return send(200, await readFile(path.join(PUBLIC, file[0])), file[1]);
+      if (url.pathname === '/mcp') {
+        const answer = await answerAssistant(req.method, req.headers, req.method === 'POST' ? (await body(req)).toString('utf8') : null);
+        res.writeHead(answer.status, { ...HEADERS, ...answer.headers, ...(answer.body && { 'content-type': 'application/json' }) });
+        return res.end(answer.body && JSON.stringify(answer.body));
+      }
       const out = await api(req, url);
       if (out instanceof Download) {
         res.writeHead(200, { ...HEADERS, 'content-type': out.type, 'content-length': out.bytes.length, 'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(out.name)}` });
@@ -286,6 +281,8 @@ function listen(server, port, tries = 10) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => process.exit(0));
+  // The day's copy comes first, so there's one from before anything is changed.
+  upkeep();
   rereadPostings();
   const server = createServer();
   server.on('listening', () => {
@@ -295,8 +292,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     // When a check is due the list is made after it, so that new arrivals come first.
     if (getSetting('lastCheck') && !isDue()) updateToday();
     // Looks every minute whether a planned check is due, so it also catches up after sleep.
-    const look = async () => tick({ also: await mailToCheck(), done: async (list, more) => { if (getDaily().notify && ON_WINDOWS && HAS_BROWSER && list.length) await notifyToday(list, `localhost:${server.address().port}`, more); } }).catch((e) => console.error(e.message)).finally(startWaiting);
-    setInterval(look, 60_000);
+    const look = async () => tick({ also: await mailToCheck(), done: async (list, more) => { const due = more ? [] : dueSteps(); if (getDaily().notify && ON_WINDOWS && HAS_BROWSER && (list.length || due.length)) await notifyToday(list, `localhost:${server.address().port}`, { more, due }); } }).catch((e) => console.error(e.message)).finally(startWaiting);
+    setInterval(() => { if (!task.running) upkeep(); look(); }, 60_000);
     look();
   });
   listen(server, Number(process.env.PORT) || 4321);

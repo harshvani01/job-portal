@@ -1,4 +1,4 @@
-import { S, act, ago, api, fill, h, link, planned, plural, showEverything, toast, use, when } from './app.js';
+import { S, act, ago, api, copyText, dayText, fill, h, link, planned, plural, settled, showEverything, toast, use, when } from './app.js';
 
 /** Choices and connections: the daily check, AI, mailbox, form answers. Loaded once, then kept up to date. */
 export let setup = null;
@@ -26,22 +26,20 @@ export function settingsView() {
       const showNext = () => { next.textContent = !setup.daily.on ? 'The app only checks when you press Check for new jobs.' : setup.daily.next ? `The next check is ${when(setup.daily.next)}.` : 'It starts once you have pressed Check for new jobs for the first time.'; };
       showNext();
       const boxes = [];
-      let wait;
       const chosen = (without) => [...new Set(boxes.filter((b) => b !== without).map((b) => b.time))].sort();
-      // A time box reports every key and click. So it's saved after a short pause, and stays as it is meanwhile.
+      // The box stays as it is while its time is saved, so typing isn't interrupted.
       const saveTimes = act(async () => {
-        clearTimeout(wait);
         if (chosen().join() === setup.daily.times.join()) return;
         await save({ times: chosen() });
         if (chosen().length < boxes.length) redraw(); else showNext();
       });
       const timeBox = (time) => {
         const input = h('input', { type: 'time', 'aria-label': 'Time of a daily check', value: time, required: true, disabled: !daily.on,
-          onchange: () => { if (input.value) box.time = input.value; clearTimeout(wait); wait = setTimeout(saveTimes, 900); },
-          onblur: () => { input.value = box.time; saveTimes(); } });
-        const box = { time, input };
+          onchange: () => { if (input.value) box.time = input.value; }, onblur: () => { input.value = box.time; } });
+        const box = { time };
+        settled(input, saveTimes);
         boxes.push(box);
-        return h('span', { class: 'time' }, input, daily.times.length > 1 && h('button', { class: 'icon', 'aria-label': 'Remove this time', title: 'Remove', disabled: !daily.on, onclick: () => { clearTimeout(wait); saveAndDraw({ times: chosen(box) }); } }, '×'));
+        return h('span', { class: 'time' }, input, daily.times.length > 1 && h('button', { class: 'icon', 'aria-label': 'Remove this time', title: 'Remove', disabled: !daily.on, onclick: () => saveAndDraw({ times: chosen(box) }) }, '×'));
       };
       const add = act(async () => {
         const time = ['18:00', '13:00', '21:00', '10:00', '15:00', '08:00'].find((x) => !chosen().includes(x));
@@ -63,9 +61,9 @@ export function settingsView() {
     }),
     section((redraw) => {
       const { connected, services } = setup.ai;
-      const about = h('p', { class: 'soft' }, 'An AI can adapt your resume to a job when you press the button on that job. It gets your resume and the ad, but not your name, email, phone number or links. The job shows you exactly what it gets.');
+      const about = h('p', { class: 'soft' }, 'An AI can adapt your resume to a job, write a cover letter, answer questions from the form and prepare you for interviews. It only works when you press one of those buttons on a job. It gets the ad and your resume, but not your name, email, phone number or links.');
       if (connected) return [
-        h('h2', {}, 'AI for your resume'),
+        h('h2', {}, 'AI for resumes and letters'),
         h('div', { class: 'panel pad' }, about,
           h('div', { class: 'row' }, h('strong', {}, connected.name), h('label', { class: 'pickone' }, h('span', {}, 'Model'), h('select', { onchange: (e) => act(async () => { await change('PUT', 'ai', { service: connected.service, base: connected.base, model: e.target.value }); toast('Saved.'); redraw(); })() }, connected.models.map((m) => h('option', { value: m, selected: m === connected.model }, m)))),
             h('button', { class: 'quiet', onclick: act(async () => { await change('DELETE', 'ai'); toast('The key is deleted.'); redraw(); }) }, 'Remove the key')),
@@ -81,13 +79,39 @@ export function settingsView() {
       };
       details();
       return [
-        h('h2', {}, 'AI for your resume'),
+        h('h2', {}, 'AI for resumes and letters'),
         h('form', { class: 'panel pad', onsubmit: (e) => { e.preventDefault(); act(async () => { toast('Checking the key...'); await change('PUT', 'ai', { service: service.value, key: key.value, base: base.value }); toast(`Connected. It will use ${setup.ai.connected.model}.`); redraw(); })(); } }, about,
           h('div', { class: 'row' }, h('div', { class: 'field' }, h('label', { for: 'ai-service' }, 'Service'), service), h('div', { class: 'field grow' }, h('label', { for: 'ai-key' }, 'Key'), key)), more,
           h('p', { class: 'soft' }, `The key is kept ${kept()}.`), h('div', {}, h('button', { class: 'primary' }, 'Save the key'))),
       ];
     }),
+    assistants(),
+    section(() => {
+      const { count, latest, folder, error } = setup.backup;
+      return [
+        h('h2', {}, 'Your data'),
+        h('div', { class: 'panel pad' },
+          h('p', {}, count ? `The app copies everything it stores once a day, and keeps the last 7 days. The latest copy is from ${dayText(latest).replace(/^on /, '')}.` : 'The app copies everything it stores once a day, and keeps the last 7 days. There is no copy yet.'),
+          error && h('p', { class: 'warn' }, `The last copy failed: ${error}`),
+          h('p', { class: 'soft' }, 'The copies are in this folder. The README says how to go back to one.'), h('code', {}, folder)),
+      ];
+    }),
   ];
+}
+
+/** How to let an AI assistant on this computer use the app. */
+function assistants() {
+  const address = `${location.origin}/mcp`;
+  const command = (name, text) => h('div', { class: 'field' }, h('h3', {}, name), h('div', { class: 'row' }, h('code', { class: 'grow' }, text), h('button', { onclick: act(async () => { await copyText(text); toast('Copied.'); }) }, 'Copy')));
+  return h('section', {}, h('h2', {}, 'Use it from your AI assistant'),
+    h('div', { class: 'panel pad' },
+      h('p', {}, 'Copilot, Claude Code, VS Code and other assistants on this computer can read your job list, judge the ads and update your applications. Connect one, then ask it something like "Which of today\'s jobs should I apply to first, and why?"'),
+      command('Address', address),
+      h('details', {}, h('summary', {}, 'How to connect'), h('div', { class: 'stack' },
+        command('GitHub Copilot, in a terminal', `copilot mcp add --transport http job-fetcher ${address}`),
+        command('Claude Code, in a terminal', `claude mcp add --transport http job-fetcher ${address}`),
+        h('p', { class: 'soft' }, 'Anywhere else, add an MCP server of the type HTTP with that address. The app has to be running.'))),
+      h('p', { class: 'soft' }, 'An assistant sends what it reads to its own AI service. It can read your profile, your job list and your notes. Your resume is left out until you have confirmed your name under a job, because only then can the app take your name and contact details out of it.')));
 }
 
 // ---------- Alerts ----------

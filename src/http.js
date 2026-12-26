@@ -1,5 +1,5 @@
 // Polite HTTP: one paced queue per site, honest user agent, no attempts to get past bot checks.
-const UA = 'job-fetcher/0.1 (personal job search)';
+const UA = 'job-fetcher/0.2 (personal job search)';
 const MAX_BYTES = 60_000_000;
 
 const GAPS = [
